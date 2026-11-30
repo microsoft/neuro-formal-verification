@@ -53,6 +53,37 @@ of correctness.
 Verification likewise applies to the translated model under its assumptions,
 not automatically to the source code.
 
+## PAL backend
+
+[PAL (Proof Annotation Language for C)](https://github.com/FStarLang/pal)
+translates annotated **C** directly into Pulse, checked by F*. NFV's native
+PAL backend uses no agent for code translation and never executes C sources.
+It supports deductive contract proofs, not bounded checking or counterexample
+extraction; an unproved contract remains inconclusive.
+
+Use an unpacked PAL binary package containing its matching F*/Pulse toolchain,
+set `NFV_PAL_ROOT` to the package root, and evaluate a JSON dataset with
+`entry_id`, `language: "c"` and `code` containing PAL `_ensures` annotations:
+
+```text
+python -m nfv.pal --data native-c.json --out .nfv-work/pal
+```
+
+The shared runner also accepts `--backend pal --phase unbounded`; its `--out`
+is an evidence directory for this native backend, and no Copilot session opens.
+
+Unsupported languages abort the **whole** evaluation before tools or inference.
+The retained nfv-micro-bench is Python, so its PAL evaluation aborts rather than
+agent-translating it to C or reporting an empty successful benchmark. See the
+[evaluation instructions](paper/README.md#pal-native-source-evaluation).
+The existing PR reviewer continues to use Dafny.
+
+A separate [nfv-micro-bench-C companion](benchmarks/nfv-micro-bench-c/README.md)
+contains structural C lowerings of all 206 programs and their complete assertions
+with declared open-environment APIs. The [PAL NFV run design](benchmarks/nfv-micro-bench-c/PAL_RUN.md)
+specifies a pilot and frozen-contract proof pipeline, not an implemented sweep.
+Python/C equivalence and PAL acceptance remain unestablished.
+
 ## Citation
 
 If you use this work, please cite the [NFV paper](https://arxiv.org/abs/2608.21516):

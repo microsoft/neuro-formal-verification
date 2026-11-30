@@ -13,8 +13,9 @@ benchmark runs spend credits and require explicit authorization.
 
 | Path | Purpose |
 |---|---|
-| `nfv/` | Core implementation: agents, Dafny/CBMC backends, shared config and Copilot client |
+| `nfv/` | Core implementation: agents, Dafny/CBMC/PAL backends, shared config and Copilot client |
 | `paper/` | Paper artifact (arXiv:2608.21516): dataset, retained results, smoke replay |
+| `benchmarks/nfv-micro-bench-c/` | Structural C companion of all 206 entries; open environment declarations, not validated PAL models |
 | `paper/data/nl2post_safe.json` | Main dataset; `paper/results/*.jsonl` are the retained paper runs, indexed by `paper/manifest.json` and `paper/provenance/` |
 | `tests/` | Core and artifact tests |
 | `workflow/` | `nfv-workflow` package: PR collection, Dafny refutation pipeline, publication |
@@ -134,9 +135,20 @@ under `workflow/tests/.general-scratch/`; never commit them.
   `paper/results`; they are checksum-pinned and marked `-text` in
   `.gitattributes`. Public docs must not reveal private provenance; keep model
   configuration generic.
+- Regenerate the separate C companion with `python -m paper.convert_c`.
+  Preserve its original pairing, intent, source and complete assertion hashes.
+  Assertion predicates/checkers are separate from computation and are not
+  accepted PAL contracts. Opaque environment
+  APIs avoid bounded-value substitutions; structural conversion and C parsing
+  do not establish semantic equivalence or PAL acceptance.
 - The general (workflow) path translates C, C++, Java, C#, Go, JavaScript,
   TypeScript, Python and Rust to **Dafny only**; CBMC is used only by the paper
   artifact.
+- The native PAL backend accepts already annotated C and uses PAL itself for
+  code translation, never agents. Unsupported languages abort the whole
+  evaluation before tool installation or inference. PAL non-proofs abstain;
+  bounded checking and refutation are unsupported. The retained Python
+  micro-benchmark therefore aborts on this backend.
 - Translation rules (`workflow/src/nfv_workflow/general_prompt.txt`,
   `general_gates.py`): every Dafny computation line carries one or more preceding
   `// src: path:LINE | exact source line` tag; synthetic tags may only cover

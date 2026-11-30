@@ -277,6 +277,8 @@ async def translate(
     precondition: list[str] | None = None,
 ) -> TranslationResult:
     bk = get_backend(backend) if isinstance(backend, str) else backend
+    if bk.native_source_only:
+        raise ValueError(f"{bk.name} requires native source; agent code translation is prohibited")
     naive = getattr(bk, "naive", False)
     source = source_path.read_text(encoding="utf-8")
     prompt = (NAIVE_USER_TEMPLATE if naive else USER_TEMPLATE).format(

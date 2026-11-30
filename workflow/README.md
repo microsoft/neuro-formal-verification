@@ -24,6 +24,13 @@ does not establish correctness.
 
 ## Paper algorithm vs. workflow
 
+The separate [native PAL evaluation](../README.md#pal-backend) uses PAL itself
+to translate annotated C, without agents. It is not a backend selection for
+this Dafny-only PR reviewer.
+Its `pal-companion` Actions mode checks every captured C implementation/assertion
+bundle and retains source-admission diagnostics. It cannot publish NFV proof
+scores without accepted environment/property models.
+
 The [paper's evaluated algorithm](https://arxiv.org/html/2608.21516#S3) starts
 with a supplied source-level assertion. It formalizes library contracts and
 documented preconditions without seeing that assertion, then freezes them.

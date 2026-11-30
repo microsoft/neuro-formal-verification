@@ -56,6 +56,19 @@ agent setup guidance is in the [NFV skill](../.github/skills/nfv-pr-review/SKILL
 
 ## Local commands and model configuration
 
+For a native PAL benchmark, dispatch `nfv-micro-bench.yml` with `backend=pal`
+and `entries=206`. This separate Ubuntu path makes no inference calls and
+aborts on the retained dataset's unsupported Python source, saving admission
+evidence. It does not alter the scheduled Dafny runs or publish benchmark scores.
+
+For the C companion, select a trusted branch containing this workflow and
+dispatch `backend=pal-companion` with `entries=206`. This checks all 206 captured
+implementation/assertion bundles with PAL, retaining diagnostics and provenance
+in `nfv-pal-evidence`. It is **source admission, not an NFV proof sweep**:
+environment/property formalization remains unimplemented, and the job stays
+visibly unsuccessful rather than publishing unsupported scores. No inference
+credentials or billing permissions are used.
+
 Use a trusted NFV checkout at the intended immutable release, Python 3.11+,
 an authenticated Copilot CLI, **Dafny 4.11.0 / Z3 4.12.1**, and the release's
 `github-copilot-sdk==1.0.4`. From that checkout:

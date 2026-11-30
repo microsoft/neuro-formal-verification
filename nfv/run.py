@@ -978,6 +978,13 @@ def _resolve_backend(args: argparse.Namespace) -> "Backend":
 
 async def main_async(args: argparse.Namespace) -> int:
     bk = _resolve_backend(args)
+    if bk.native_source_only:
+        if args.phase != "unbounded":
+            print(f"backend `{bk.name}` requires --phase unbounded; bounded/refutation modes are unsupported")
+            return 2
+        from nfv.pal import evaluate
+        return await asyncio.to_thread(
+            evaluate, Path(args.data), Path(args.out), timeout=args.verify_timeout)
     if bk.deprecated:
         print(f"warning: backend `{bk.name}` is DEPRECATED -- {bk.deprecated}.\n"
               f"         it still runs unchanged so published results stay reproducible.")

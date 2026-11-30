@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Dafny and CBMC registry, extracted from the pinned paper source."""
+"""Verification backends, including the retained paper configurations."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -15,6 +15,7 @@ from nfv.agent import integrity as dafny_integrity
 from nfv.backends import cbmc as cbmc_backend
 
 from nfv.backends import dafny as dafny_backend
+from nfv.backends import pal as pal_backend
 
 @dataclass(frozen=True)
 class Backend:
@@ -25,7 +26,7 @@ class Backend:
     supports_bounded: bool
     run: Callable           # (source, mode=, unroll=, timeout=, ...) -> result
     type_check: Callable
-    integrity_check: Callable   # (model, entry) -> IntegrityReport
+    integrity_check: Callable | None   # native-source backends bypass agent admission
     syntax_guide: str
     proof_guide: str
     # The three blocks of the shared prompt that must name a language construct.
@@ -87,6 +88,7 @@ class Backend:
     # report a proof it never established. So a violating execution is
     # Incorrect, and everything else, including a clean run, abstains.
     two_sided: bool = False
+    native_source_only: bool = False
 
 _DAFNY_SYNTAX = ""
 
@@ -322,6 +324,13 @@ def _dafny_integrity(model: str, entry: str):
     return dafny_integrity.check(model, entry, lang="dafny")
 
 BACKENDS: dict[str, Backend] = {
+    "pal": Backend(
+        name="pal", lang="c", comment="//", ext=".c",
+        supports_bounded=False, native_source_only=True,
+        run=pal_backend.run_pal, type_check=pal_backend.type_check,
+        integrity_check=None,
+        syntax_guide="", proof_guide="", spec_block="", pre_block="", lib_block="",
+    ),
     "dafny": Backend(
         name="dafny", lang="dafny", comment="//", ext=".dfy",
         supports_bounded=True,

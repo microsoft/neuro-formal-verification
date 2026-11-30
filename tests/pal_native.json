@@ -1,0 +1,21 @@
+{
+  "license": "Copyright (c) Microsoft Corporation. Licensed under the MIT License.",
+  "description": "Original native C fixtures for PAL backend validation, not nfv-micro-bench entries.",
+  "language": "c",
+  "entries": [
+    {
+      "entry_id": "identity_reference",
+      "task_id": "identity",
+      "entry_point": "identity",
+      "label": "correct",
+      "code": "#include \"pal.h\"\nint identity(int x) _ensures(return == x) { return x; }\n"
+    },
+    {
+      "entry_id": "identity_unproved",
+      "task_id": "identity",
+      "entry_point": "identity",
+      "label": "incorrect",
+      "code": "#include \"pal.h\"\nint identity(int x) _ensures(return != x) { return x; }\n"
+    }
+  ]
+}
