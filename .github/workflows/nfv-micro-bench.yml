@@ -42,7 +42,7 @@ on:
 
 permissions:
   contents: read
-  copilot-requests: none
+  copilot-requests: write
 
 concurrency:
   group: nfv-micro-bench-${{ github.repository }}
@@ -66,18 +66,18 @@ jobs:
       matrix: ${{ steps.prepare.outputs.matrix }}
       control_sha: ${{ steps.prepare.outputs.control_sha }}
     steps:
-      - name: Require personal billing and resolve trusted dev once
+      - name: Require organization billing and resolve trusted dev once
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
-          HAS_INFERENCE_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN != '' }}
           NFV_MODEL: ${{ github.event_name == 'workflow_dispatch' && inputs.model || 'gpt-5.6-sol' }}
           NFV_BENCH_BACKEND: ${{ github.event_name == 'workflow_dispatch' && inputs.backend || github.event.schedule == '17 9 * * *' && 'lean' || 'dafny' }}
           EVENT_NAME: ${{ github.event_name }}
           WORKFLOW_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          test "$HAS_INFERENCE_TOKEN" = true || { echo "::error::COPILOT_GITHUB_TOKEN is required; no organization-billing fallback"; exit 1; }
+          owner_type="$(gh api "repos/$GITHUB_REPOSITORY" --jq .owner.type)"
+          test "$owner_type" = Organization || { echo "::error::Nightly benchmarks require an organization-owned repository with Copilot CLI billing enabled; no personal-billing fallback"; exit 1; }
           case "$NFV_MODEL" in
             gpt-5.6-sol|gpt-6.2-sol|claude-opus-5.5) ;;
             *) echo "::error::Unsupported benchmark model"; exit 1 ;;
@@ -181,7 +181,7 @@ jobs:
       actions: read
       contents: read
       pull-requests: read
-      copilot-requests: none
+      copilot-requests: write
     strategy:
       fail-fast: false
       max-parallel: 10

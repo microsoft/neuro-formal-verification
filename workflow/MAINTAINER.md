@@ -560,13 +560,20 @@ bundled Z3, or Lean 4.19.0 with bundled Std. The selected backend is frozen in t
 prepared manifests, checked before each worker starts and revalidated against
 native evidence during publication. Unsupported values fail without fallback.
 
-Use the personal-credit `COPILOT_GITHUB_TOKEN` PAT. Source checkout and repository
-API operations use the job-scoped `GITHUB_TOKEN`; no release credential is needed.
+Use an organization-owned repository with Copilot CLI billing and the selected
+model enabled by organization policy. Benchmark inference uses the job-scoped
+`GITHUB_TOKEN` with `copilot-requests: write`, never the `COPILOT_GITHUB_TOKEN`
+secret or a personal-billing fallback. Source checkout and repository API
+operations also use the job-scoped token; no release credential is needed.
+Confirm model access and
+organization billing attribution with a separately approved five-entry pilot
+before enabling full scheduled sweeps. Policy or inference authentication failures
+remain visible; the ownership preflight does not validate organization policy.
 Enable Discussions and set `NFV_DISCUSSION_CATEGORY`
 to an existing category (default `General`). Only the publisher's job-scoped
 `GITHUB_TOKEN` publishes by adding Discussions and comments, never editing them.
-No separate publication credential is needed. Missing credentials/category or
-oversized budgets fail preflight before model calls.
+No separate publication credential is needed. Invalid repository ownership,
+missing categories or oversized budgets fail preflight before model calls.
 
 Set **`NFV_BENCH_ENABLED=true`** to opt in. Both scheduled and manual sweeps
 require it. The schedules are **08:17 UTC daily** (Dafny) and

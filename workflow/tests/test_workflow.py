@@ -1539,6 +1539,25 @@ class TemplateTests(unittest.TestCase):
             self.assertNotRegex(compiled, r"(?m)^\s+copilot-requests: write$")
             self.assertIn("secrets.COPILOT_GITHUB_TOKEN", compiled)
 
+    def test_nightly_inference_uses_only_organization_billed_actions_tokens(self):
+        caller = (self.template / "nfv-micro-bench.yml").read_text(encoding="utf-8")
+        source = (self.template / "nfv-micro-bench-worker.md").read_text(encoding="utf-8")
+        lock = (self.template / "nfv-micro-bench-worker.lock.yml").read_text(encoding="utf-8")
+        self.assertIn("  copilot-requests: write\n", caller)
+        self.assertIn("      copilot-requests: write\n", caller)
+        self.assertIn("  copilot-requests: write\n", source)
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", caller)
+        self.assertNotIn("secrets.COPILOT_GITHUB_TOKEN", lock)
+        manifest = json.loads(re.search(r"(?m)^# gh-aw-manifest: (.+)$", lock)[1])
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", manifest["secrets"])
+        for name in ("agent", "detection"):
+            with self.subTest(job=name):
+                job = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  \S|\Z)", lock)[1]
+                self.assertIn("      copilot-requests: write", job)
+                tokens = re.findall(r"(?m)^          COPILOT_GITHUB_TOKEN: (.+)$", job)
+                self.assertEqual(tokens, ["${{ github.token }}"])
+                self.assertIn("          S2STOKENS: true\n", job)
+
     def test_evaluation_is_owned_by_a_deterministic_sandboxed_sdk_driver(self):
         source, lock = self.source(), self.lock()
         self.assertNotIn("  nfv_submit:", lock)

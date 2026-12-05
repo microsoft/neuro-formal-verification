@@ -1564,13 +1564,16 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("failed", error.getvalue())
 
-    def test_standalone_templates_preserve_personal_billing_and_bound_shard_concurrency(self):
+    def test_standalone_templates_use_organization_billing_and_bound_shard_concurrency(self):
         coordinator = (ROOT / ".github/workflows/nfv-micro-bench.yml").read_text(encoding="utf-8")
         worker = (ROOT / ".github/workflows/nfv-micro-bench-worker.md").read_text(encoding="utf-8")
         for source in (coordinator, worker):
             self.assertIn("persist-credentials: false", source)
         self.assertIn("GH_TOKEN: ${{ github.token }}", coordinator)
-        self.assertIn("COPILOT_GITHUB_TOKEN is required; no organization-billing fallback", coordinator)
+        self.assertIn('gh api "repos/$GITHUB_REPOSITORY" --jq .owner.type', coordinator)
+        self.assertIn('test "$owner_type" = Organization', coordinator)
+        self.assertIn("no personal-billing fallback", coordinator)
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", coordinator)
         cron = re.search(r'cron: "(\d+) (\d+) \* \* \*"', coordinator)
         self.assertIsNotNone(cron)
         documentation = (ROOT / "workflow/MAINTAINER.md").read_text(encoding="utf-8")
@@ -1631,7 +1634,7 @@ class BenchmarkTests(unittest.TestCase):
                         coordinator.index("Prepare label-blinded cases"))
         self.assertIn("steps.retain_statistics.outcome == 'failure'", coordinator)
         self.assertNotIn("pull_request", coordinator)
-        self.assertIn("copilot-requests: none", coordinator)
+        self.assertEqual(coordinator.count("copilot-requests: write"), 2)
         self.assertIn("discussions: write", coordinator)
         self.assertIn("inputs.sweep_id }}-${{ inputs.shard", worker)
         self.assertIn("model: ${{ inputs.model }}", worker)
@@ -1649,7 +1652,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertNotIn("nfv-source-context", worker)
         self.assertIn("NFV_CHECK_FIXES=false", worker)
         self.assertIn("NFV_SIMPLIFY_REFUTATIONS=false", worker)
-        self.assertIn("copilot-requests: none", worker)
+        self.assertIn("copilot-requests: write", worker)
         self.assertNotIn("discussions: write", worker)
         self.assertIn("benchmark-checkpoint:", worker)
         self.assertIn("continue-on-error: true", worker)
