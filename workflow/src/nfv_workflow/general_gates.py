@@ -294,9 +294,6 @@ def literal(value, typ):
 
 
 def witness_bridge(model, entry, witness):
-    if not isinstance(witness, dict):
-        detail = "; no concrete witness was supplied" if witness is None else ""
-        raise Abstain("Witness must be an object containing concrete values for every input" + detail)
     inputs, outputs = signature_parameters(model, entry)
     if set(witness) != {x[0] for x in inputs}:
         raise Abstain("Witness must bind exactly the input parameters")

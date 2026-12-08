@@ -52,12 +52,6 @@ These placeholders are not a client handoff: substitute literal values, not
 shell variables or the latest NFV branch tip. Say to run them after merge,
 before re-enabling. Leave NFV disabled if pins or read-back cannot be verified.
 
-An `ImportError` for `review_limits` during source capture means the installed
-workflow expects a newer API than its pinned runtime. Budget capture uses the
-legacy entry point for compatibility with older pinned runtimes. Upgrade both
-workflows and the runtime together using [onboarding](ONBOARDING.md#upgrade-an-existing-installation);
-do not change repository policies or rerun inference to diagnose this import failure.
-
 ## Repository permission policies
 
 Keep NFV out of required merge checks/CI aggregators. Preserve unrelated CI and

@@ -35,8 +35,6 @@ class FakeCLI:
             self.variables["NFV_RELEASE_SHA"] = "d" * 40 if case.get("wrong_pin") else RELEASE
         self.installed = False
         self.extension_installed = not case.get("missing_extension")
-        self.enabled = False
-        self.activation_reads = 0
 
     def source(self, path, pin):
         source = (SOURCE.parents[1] / path).read_text(encoding="utf-8")
@@ -46,7 +44,6 @@ class FakeCLI:
             source = source.replace("vars.NFV_BACKEND", "vars.LEGACY_UNUSED")
         if path.endswith(".lock.yml"):
             return source
-        source = INSTALL.configure_copilot_permissions(source, path, "pat")
         if self.case.get("organization_billing"):
             source = INSTALL.configure_copilot_permissions(source, path, "organization")
         if self.case.get("mismatched_billing") and path.endswith("nfv-pr-review.md"):
@@ -177,17 +174,11 @@ class FakeCLI:
             if self.case.get("unregistered"):
                 return 1, "HTTP 404: Not Found"
             if rest[0] == "disable":
-                if self.enabled and self.case.get("rollback_failure"):
-                    return 1, "HTTP 403: disable denied"
                 if not self.case.get("disable_ineffective"):
                     self.state = "disabled_manually"
-                self.enabled = False
             elif rest[0] == "enable":
-                self.enabled = True
                 if not self.case.get("enable_ineffective"):
                     self.state = "active"
-                if self.case.get("enable_error"):
-                    return 1, "HTTP 502: response lost"
             else:
                 raise AssertionError(f"Unexpected workflow operation: {args}")
             return 0, ""
@@ -212,12 +203,6 @@ class FakeCLI:
             if "/actions/variables/NFV_RELEASE_SHA" in endpoint:
                 return 0, json.dumps({"value": "d" * 40 if self.case.get("wrong_pin") else RELEASE})
             if "/actions/workflows/" in endpoint:
-                if self.enabled:
-                    self.activation_reads += 1
-                    if self.case.get("activation_api_error"):
-                        return 1, "HTTP 503: state unavailable"
-                    if self.activation_reads <= self.case.get("delayed_active", 0):
-                        return 0, json.dumps({"state": "disabled_manually"})
                 return 0, json.dumps({"state": self.state})
             if "/releases/" in endpoint:
                 if self.case.get("missing_release"):
@@ -395,10 +380,6 @@ async function scan(conclusion) {
             installed = root / INSTALL.WORKFLOW_FILES[0]
             installed.parent.mkdir(parents=True)
             installed.write_text("Existing installation\n", encoding="utf-8")
-        for path, content in case.get("templates", {}).items():
-            template = root / path
-            template.parent.mkdir(parents=True, exist_ok=True)
-            template.write_text(content, encoding="utf-8", newline="\n")
         argv = ["--repository", "owner/project"]
         if phase == "install":
             if model is not None:
@@ -417,12 +398,10 @@ async function scan(conclusion) {
         installer = INSTALL.Installer(INSTALL.options(argv))
         installer.root = root
         fake = FakeCLI(root, phase, **case)
-        self.last_cli = fake
         stdout, stderr = io.StringIO(), io.StringIO()
         error = None
         with patch.object(INSTALL.subprocess, "run", side_effect=fake), \
                 patch.object(INSTALL.shutil, "which", return_value="/tools/fixture"), \
-                patch.object(INSTALL.time, "sleep"), \
                 patch.dict(os.environ, {"GH_HOST": "github.com"}), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
             try:
@@ -457,33 +436,6 @@ async function scan(conclusion) {
                        "--body", "gpt-5.6-sol"], calls)
         self.assertIn(["gh", "variable", "get", "NFV_MODEL", "--repo", "owner/project"], calls)
 
-    def test_default_client_template_is_preserved_without_executing_or_completing_it(self):
-        template = "## What and why\n<!-- run client-check -->\n## Validation\n- [ ] Tests passed\n"
-        for path in (".github/pull_request_template.md", "PULL_REQUEST_TEMPLATE.md",
-                     "docs/PULL_REQUEST_TEMPLATE.md"):
-            with self.subTest(path=path):
-                error, calls, _ = self.run_case(templates={path: template})
-                self.assertIsNone(error)
-                create = next(call for call in calls if call[:3] == ["gh", "pr", "create"])
-                body = create[create.index("--body") + 1]
-                self.assertTrue(body.startswith(template + "\n\n## NFV installation\n\n"))
-                self.assertIn(RELEASE, body)
-                self.assertIn("Leave NFV_RELEASE_SHA unset", body)
-                self.assertIn("--draft", create)
-                self.assertFalse(any("client-check" in call for call in calls))
-                staged = next(call for call in calls if call[:2] == ["git", "add"])
-                self.assertNotIn(path, staged)
-
-    def test_no_default_template_keeps_generic_body_or_requires_manual_selection(self):
-        for templates in ({}, {".github/PULL_REQUEST_TEMPLATE/change.md": "## Change\n"}):
-            with self.subTest(templates=templates):
-                error, calls, _ = self.run_case(templates=templates)
-                self.assertIsNone(error)
-                create = next(call for call in calls if call[:3] == ["gh", "pr", "create"])
-                body = create[create.index("--body") + 1]
-                self.assertIn("Install the NFV prototype", body)
-                self.assertEqual("Manual review required" in body, bool(templates))
-
     def test_selecting_backend_sets_and_reads_it_without_activating_or_starting_review(self):
         error, calls, _ = self.run_case(backend="lean")
         self.assertIsNone(error)
@@ -512,13 +464,6 @@ async function scan(conclusion) {
         self.assertIsNone(error)
         self.assertIn("organization billing", output)
         self.assertIn(["gh", "aw", "compile", "nfv-source-context", "nfv-pr-review", "--approve"], calls)
-
-    def test_default_install_rewrites_organization_billed_sources_to_pat(self):
-        error, _, _ = self.run_case(organization_billing=True, expected_billing="pat")
-        self.assertIsNone(error)
-        for path in INSTALL.BILLING_SCOPES:
-            source = (self.last_root / path).read_text(encoding="utf-8")
-            self.assertEqual(INSTALL.workflow_billing(source, path), "pat")
 
     def test_organization_billing_still_requires_org_owner(self):
         error, calls, _ = self.run_case(billing="organization", missing_secret=True, personal_repo=True)
@@ -807,28 +752,8 @@ async function scan(conclusion) {
                 self.assertFalse(any(call[:3] == ["gh", "workflow", "enable"] for call in calls))
 
     def test_enable_reports_failed_state_readback(self):
-        for case in ({"enable_ineffective": True}, {"delayed_active": 5},
-                     {"enable_error": True}, {"activation_api_error": True}):
-            with self.subTest(case=case):
-                error, calls, _ = self.run_case(phase="enable", **case)
-                self.assertIn("NFV enablement was not confirmed", error)
-                self.assertIn("Reviewer is confirmed disabled", error)
-                self.assertEqual(self.last_cli.state, "disabled_manually")
-                self.assertEqual(self.last_cli.variables["NFV_RELEASE_SHA"], RELEASE)
-                self.assertEqual(sum(call[:3] == ["gh", "workflow", "disable"] for call in calls), 2)
-                if "delayed_active" in case:
-                    self.assertIn('observed states: ["disabled_manually"', error)
-
-    def test_activation_waits_for_delayed_state_and_reports_failed_rollback(self):
-        error, _, _ = self.run_case(phase="enable", delayed_active=2)
-        self.assertIsNone(error)
-        self.assertEqual(self.last_cli.activation_reads, 3)
-        self.assertEqual(self.last_cli.state, "active")
-        error, _, _ = self.run_case(phase="enable", delayed_active=5, rollback_failure=True)
-        self.assertIn("Safety disablement also failed", error)
-        self.assertIn("Reviewer may still be active", error)
-        self.assertIn("gh workflow disable", error)
-        self.assertEqual(self.last_cli.state, "active")
+        error, _, _ = self.run_case(phase="enable", enable_ineffective=True)
+        self.assertIn("NFV enablement was not confirmed", error)
 
     def test_variable_readback_failure_does_not_publish_or_create_pr(self):
         error, calls, _ = self.run_case(wrong_model_readback=True)

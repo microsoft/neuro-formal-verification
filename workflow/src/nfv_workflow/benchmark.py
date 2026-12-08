@@ -134,8 +134,7 @@ def prepare(dataset, output, release, model, repo, run_id, attempt, limits=None,
            "release_sha": release, "model": model, "limits": asdict(limits),
            "dataset_sha256": hashlib.sha256(Path(dataset).read_bytes()).hexdigest(),
            "tool": "nfv", "backend": backend,
-           "started_at": now(), "total": count, "shards": shards,
-           "billing": "organization" if execution == "actions" else "personal-pat"}
+           "started_at": now(), "total": count, "shards": shards, "billing": "personal-pat"}
     if execution == "local":
         run["execution"] = "local"
     from .inference_policy import inference_policy
@@ -283,7 +282,7 @@ def validate_infrastructure_failure(directory, case, run):
                 or report["limits"] != run["limits"] or report.get("inference") != run.get("inference")
                 or report["properties"] or report["findings"] or report["verified"] or report["failures"]
                 or len(failures) != 1 or failures[0]["id"] != claims[0]["id"]
-                or failures[0]["kind"] not in ("inference", "verifier", "internal")
+                or failures[0]["kind"] not in ("inference", "verifier")
                 or report["errors"] != [failures[0]["diagnostic"]]):
             raise Abstain("Infrastructure failure disagrees with the settled native report")
     return failure

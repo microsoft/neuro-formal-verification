@@ -25,7 +25,7 @@ on:
         default: ""
 permissions:
   contents: read
-  copilot-requests: write
+  copilot-requests: none
 engine:
   id: copilot
   model: ${{ inputs.model }}

@@ -9,7 +9,6 @@ import hashlib
 import json
 import re
 import time
-import traceback
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -22,7 +21,7 @@ from .model import normalize, validate_claim
 from .outcomes import (EXHAUSTED, INVALID, REFUTED, VERIFIED, InfrastructureFailure,
                        InferenceFailure, ResourcesExhausted)
 from .source_context import (LANGUAGES, caller_first, check_request, diagnostics,
-                             function_catalog, quoted_context, scoped_context, source_quote)
+                             function_catalog, quoted_context, scoped_context)
 ALIASES = {"c++": "cpp", "c#": "csharp", "js": "javascript", "ts": "typescript", "py": "python",
            "rs": "rust"}
 
@@ -131,8 +130,6 @@ def select_properties(raw, bundle, rejected=None):
                 value = {**value, "path": fn["path"], "lines": fn["lines"]}
                 source_span = (fn["first"], fn["last"])
             path = validate_claim(value, bundle, allow_inferred=True, source_span=source_span)
-            bound_quote = (source_quote(bundle, path, value["quote"], source_span)
-                           if source_span and value.get("origin") == "source" else None)
             language = str(value.get("language") or LANGUAGES.get(Path(path).suffix.lower(), "")).lower()
             language = ALIASES.get(language, language)
             expected = LANGUAGES.get(Path(path).suffix.lower())
@@ -154,22 +151,12 @@ def select_properties(raw, bundle, rejected=None):
         for field in ("origin", "function_id"):
             if field in value:
                 claim[field] = value[field]
-        if bound_quote is not None:
-            claim["source_quote"] = bound_quote
         claim["language"] = language
-        identity = {key: value for key, value in claim.items() if key != "source_quote"}
-        claim["id"] = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20]
+        claim["id"] = hashlib.sha256(json.dumps(claim, sort_keys=True).encode()).hexdigest()[:20]
         selected.append(claim)
         if len(selected) == 10:
             break
     return caller_first(bundle, selected)
-
-
-def validate_selected_claim(claim, bundle):
-    rebound = select_properties([claim], bundle)[0]
-    if (rebound["id"] != claim["id"] or "source_quote" in claim
-            and rebound.get("source_quote") != claim["source_quote"]):
-        raise Abstain("Property identity or captured source quote changed")
 
 
 def save(path, value):
@@ -405,9 +392,7 @@ async def run_property(claim, bundle, chat, directory, limits, verifier):
                   "restored_ensures": old_goals})
         translation = {**translation, **repair}
     original = current
-    initial_witness = ({key: translation[key] for key in ("witness", "explanation", "presentation")
-                        if key in translation} if "witness" in translation else None)
-    translation = {**{key: value for key, value in translation.items() if key != "witness"}, "model": original}
+    translation = {**translation, "model": original}
     save(directory / "translation.json", translation)
     budget()
     if positive is None:
@@ -450,8 +435,9 @@ async def run_property(claim, bundle, chat, directory, limits, verifier):
     rounds, remainder = divmod(limits.proof_rounds, limits.num_refut)
     for candidate in range(limits.num_refut):
         budget()
-        if candidate == 0 and initial_witness is not None:
-            witness = initial_witness
+        if candidate == 0 and "witness" in translation:
+            witness = {key: translation[key] for key in ("witness", "explanation", "presentation")
+                       if key in translation}
         else:
             witness = await ask("witness", json.dumps({
                 "instruction": "Verification did not succeed. Propose a concrete counterexample for "
@@ -474,32 +460,28 @@ async def run_property(claim, bundle, chat, directory, limits, verifier):
                     {k: v for k, v in item.items() if k in ("witness", "diagnostic", "last_check")}
                     for item in refutation_log],
             }, ensure_ascii=False))
-        if (not isinstance(witness, dict) or not {"witness", "explanation"} <= set(witness)
-                or set(witness) - {"witness", "explanation", "presentation"}
-                or not isinstance(witness["explanation"], str) or not witness["explanation"].strip()):
-            raise Abstain("Counterexample response requires witness and explanation without "
-                          "replacing frozen translation metadata")
+            if (not isinstance(witness, dict) or not {"witness", "explanation"} <= set(witness)
+                    or set(witness) - {"witness", "explanation", "presentation"}):
+                raise Abstain("Counterexample response attempted to replace frozen translation metadata")
         counters["witness_attempts"] += 1
-        repair_budget = rounds + (candidate < remainder)
-        record = {"witness": witness["witness"], "explanation": witness["explanation"],
-                  "repair_budget": repair_budget, "checks": []}
-        refutation_log.append(record)
-        save(directory / "refutation-search.json", refutation_log)
-        try:
-            pins, driver = witness_bridge(original, translation["entry_point"], witness["witness"])
-        except Abstain as exc:
-            record["diagnostic"] = str(exc)
-            record["verification"] = diagnostics(positive)
-            save(directory / "refutation-search.json", refutation_log)
-            continue
         candidate_translation = {k: v for k, v in translation.items() if k != "presentation"}
         candidate_translation.update(witness)
+        repair_budget = rounds + (candidate < remainder)
+        record = {"witness": witness["witness"], "repair_budget": repair_budget, "checks": []}
+        refutation_log.append(record)
+        save(directory / "refutation-search.json", refutation_log)
         key = json.dumps(witness["witness"], sort_keys=True)
         if key in seen_witnesses:
             record["diagnostic"] = "Repeated witness; no duplicate proof checks performed"
             save(directory / "refutation-search.json", refutation_log)
             continue
         seen_witnesses.add(key)
+        try:
+            pins, driver = witness_bridge(original, translation["entry_point"], witness["witness"])
+        except (Abstain, TypeError) as exc:
+            record["diagnostic"] = str(exc)
+            save(directory / "refutation-search.json", refutation_log)
+            continue
         frozen = refute.install_precondition(inverse.model, translation["entry_point"], pins, BACKEND)
         plan = []
         candidate_directory = directory / f"refutation-{candidate}"
@@ -535,11 +517,10 @@ async def run_property(claim, bundle, chat, directory, limits, verifier):
     else:
         if proof_log and proof_log[-1].get("outcome") == "type_error":
             raise Abstain("Refutation model did not type-check within its repair budget")
-        detail = refutation_log[-1].get("diagnostic", "") if refutation_log else ""
         raise ResourcesExhausted(
             f"Neither verification nor refutation succeeded after {counters['verification_repairs']} "
             f"verification repairs, {limits.proof_rounds} proof repairs allocated across "
-            f"{limits.num_refut} witness attempts" + (f". Last witness diagnostic: {detail}" if detail else ""))
+            f"{limits.num_refut} witness attempts")
     minimization = []
     for index, condition in enumerate(translation["assumptions"]):
         if not limits.minimize_assumptions or not condition["optional"]:
@@ -650,7 +631,7 @@ async def run(bundle, properties, output, chat, limits=None, verifier=None, *, b
             report["infrastructure_failures"].append(failure)
             report["errors"].append(failure["diagnostic"])
             save(output / claim["id"] / "infrastructure-failure.json", failure)
-        except (Abstain, ResourcesExhausted, TimeoutError, VerifierCrash, json.JSONDecodeError) as exc:
+        except Exception as exc:
             entry["status"] = EXHAUSTED if isinstance(exc, (ResourcesExhausted, TimeoutError)) else INVALID
             entry["diagnostic"] = str(exc)[:3000]
             failure = {"id": claim["id"], "reason": entry["status"], "diagnostic": entry["diagnostic"]}
@@ -658,16 +639,6 @@ async def run(bundle, properties, output, chat, limits=None, verifier=None, *, b
                 entry["failure_kind"] = failure["failure_kind"] = "verifier_crash"
             report["failures"].append(failure)
             save(output / claim["id"] / "failure.json", failure)
-        except Exception as exc:
-            infrastructure_failure = True
-            report["properties"].pop()
-            failure = {**entry, "kind": "internal", "error_type": type(exc).__name__,
-                       "diagnostic": f"Unexpected NFV {type(exc).__name__}: {exc}"[:3000],
-                       "traceback": traceback.format_exc()}
-            failure.pop("status")
-            report["infrastructure_failures"].append(failure)
-            report["errors"].append(failure["diagnostic"])
-            save(output / claim["id"] / "infrastructure-failure.json", failure)
         finally:
             translation = output / claim["id"] / "translation.json"
             if translation.exists():
@@ -692,7 +663,8 @@ def validate_verification(evidence, bundle):
     if evidence.get("backend", "dafny") != "dafny":
         raise Abstain("Unsupported verification backend")
     claim = evidence["candidate"]
-    validate_selected_claim(claim, bundle)
+    if select_properties([claim], bundle)[0]["id"] != claim["id"]:
+        raise Abstain("Verified property identity changed")
     translation = evidence["translation"]
     original = translation["model"]
     plan = evidence.get("annotation_plan", [])
@@ -719,7 +691,8 @@ def validate_finding(finding, bundle):
         raise Abstain("Unsupported refutation backend")
     from nfv.agent import refute
     claim = finding["candidate"]
-    validate_selected_claim(claim, bundle)
+    if select_properties([claim], bundle)[0]["id"] != claim["id"]:
+        raise Abstain("General finding claim identity changed")
     translation = finding["translation"]
     mapped = validate_translation(translation, claim, bundle)
     original = translation["model"]

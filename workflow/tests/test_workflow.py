@@ -631,33 +631,6 @@ class PublicationTests(ScratchTest):
             render(report, data, self.url)
 
 class CollectionTests(unittest.TestCase):
-    def test_comment_only_skip_evidence_uses_immutable_base_and_head_blobs(self):
-        api = self.api()
-        original = api.request
-        base_sha = event()["pull_request"]["base"]["sha"]
-        requests = []
-        def request(path):
-            requests.append(path)
-            result = original(path)
-            if "/compare/" in path:
-                result["files"][0]["patch"] = "@@ -1 +1 @@\n-/* old */\n+/* new */"
-            if path == f"repos/owner/project/git/trees/{base_sha}?recursive=1":
-                result["tree"][0]["sha"] = "f" * 40
-            return result
-        def blob(repo, oid):
-            if oid == "f" * 40:
-                return "/* old */\nint f() { return 1; }\n"
-            if oid == "d" * 40:
-                return "/* new */\nint f() { return 1; }\n"
-            return "int f();\n"
-        api.request, api.blob = request, blob
-        result = collect(event(), api)
-        proof = result["comment_only_evidence"]["src/f.cpp"]
-        self.assertEqual(proof["head_blob_sha"], "d" * 40)
-        self.assertEqual(proof["base"]["blob_sha"], "f" * 40)
-        self.assertIn("/* old */", proof["base"]["text"])
-        self.assertIn(f"repos/owner/project/git/trees/{base_sha}?recursive=1", requests)
-
     def test_collects_python_module_context_without_importing_it(self):
         api = self.api()
         original = api.request
@@ -1215,28 +1188,6 @@ class TemplateTests(unittest.TestCase):
     def lock(self):
         return (self.template / "nfv-pr-review.lock.yml").read_text(encoding="utf-8")
 
-    def test_budget_capture_supports_legacy_runtime_api(self):
-        from dataclasses import asdict
-        compiled = next(line.strip()[5:] for line in self.lock().splitlines()
-                        if line.strip().startswith('run: "') and "NFV_REVIEW_BUDGETS=" in line)
-        legacy = SimpleNamespace(audit_limits=audit_limits, BUDGET_VARIABLES=cli.BUDGET_VARIABLES)
-        for source in (self.source(), json.loads(compiled)):
-            command = re.search(r'NFV_REVIEW_BUDGETS="\$\((python -c .*?)\)"', source)[1]
-            script = shlex.split(command)[2]
-            for env in ({}, {"NFV_PROOF_ROUNDS": "7"},
-                        {"NFV_REVIEW_BUDGETS": '{"proof_rounds":9}', "NFV_PROOF_ROUNDS": "2"}):
-                with self.subTest(compiled=source != self.source(), env=env), \
-                        patch.dict(os.environ, env, clear=True), \
-                        patch.dict(sys.modules, {"nfv_workflow.cli": legacy}), \
-                        redirect_stdout(io.StringIO()) as output:
-                    exec(script, {})
-                    limits = asdict(audit_limits())
-                    self.assertEqual(json.loads(output.getvalue()),
-                                     {field: limits[field] for _, field in cli.BUDGET_VARIABLES})
-            with patch.dict(os.environ, {"NFV_PROOF_ROUNDS": "invalid"}, clear=True), \
-                    patch.dict(sys.modules, {"nfv_workflow.cli": legacy}), self.assertRaises(Abstain):
-                exec(script, {})
-
     def test_manual_lean_benchmark_never_runs_on_prs_or_nightly_events(self):
         source = (self.template / "nfv-lean-bench.yml").read_text(encoding="utf-8")
         triggers = source.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
@@ -1577,40 +1528,16 @@ class TemplateTests(unittest.TestCase):
         self.assertIn('root / "collection-status.json"', post)
         self.assertNotIn('load("nfv-context-input.json")', post)
 
-    def test_self_review_uses_organization_billing_without_pat_fallback(self):
+    def test_billing_defaults_preserve_pat_auth_and_allow_an_org_billed_caller(self):
         source, lock = self.source(), self.lock()
         worker = (self.template / "nfv-source-context.md").read_text(encoding="utf-8")
-        self.assertIn("  copilot-requests: write\n", source)
-        self.assertIn("      copilot-requests: write\n", source)
-        self.assertIn("  copilot-requests: write\n", worker)
+        self.assertIn("  copilot-requests: none\n", source)
+        self.assertIn("      copilot-requests: none\n", source)
+        self.assertIn("  copilot-requests: none\n", worker)
         self.assertIn("      COPILOT_GITHUB_TOKEN:\n        required: false\n", worker)
         for compiled in (lock, (self.template / "nfv-source-context.lock.yml").read_text(encoding="utf-8")):
-            for name in ("agent", "detection"):
-                with self.subTest(workflow=compiled == lock, job=name):
-                    job = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  \S|\Z)", compiled)[1]
-                    self.assertIn("      copilot-requests: write", job)
-                    tokens = re.findall(r"(?m)^          COPILOT_GITHUB_TOKEN: (.+)$", job)
-                    self.assertEqual(tokens, ["${{ github.token }}"])
-                    self.assertIn("          S2STOKENS: true\n", job)
-
-    def test_nightly_inference_uses_only_organization_billed_actions_tokens(self):
-        caller = (self.template / "nfv-micro-bench.yml").read_text(encoding="utf-8")
-        source = (self.template / "nfv-micro-bench-worker.md").read_text(encoding="utf-8")
-        lock = (self.template / "nfv-micro-bench-worker.lock.yml").read_text(encoding="utf-8")
-        self.assertIn("  copilot-requests: write\n", caller)
-        self.assertIn("      copilot-requests: write\n", caller)
-        self.assertIn("  copilot-requests: write\n", source)
-        self.assertNotIn("COPILOT_GITHUB_TOKEN", caller)
-        self.assertNotIn("secrets.COPILOT_GITHUB_TOKEN", lock)
-        manifest = json.loads(re.search(r"(?m)^# gh-aw-manifest: (.+)$", lock)[1])
-        self.assertNotIn("COPILOT_GITHUB_TOKEN", manifest["secrets"])
-        for name in ("agent", "detection"):
-            with self.subTest(job=name):
-                job = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  \S|\Z)", lock)[1]
-                self.assertIn("      copilot-requests: write", job)
-                tokens = re.findall(r"(?m)^          COPILOT_GITHUB_TOKEN: (.+)$", job)
-                self.assertEqual(tokens, ["${{ github.token }}"])
-                self.assertIn("          S2STOKENS: true\n", job)
+            self.assertNotRegex(compiled, r"(?m)^\s+copilot-requests: write$")
+            self.assertIn("secrets.COPILOT_GITHUB_TOKEN", compiled)
 
     def test_evaluation_is_owned_by_a_deterministic_sandboxed_sdk_driver(self):
         source, lock = self.source(), self.lock()

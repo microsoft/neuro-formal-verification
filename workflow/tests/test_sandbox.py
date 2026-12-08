@@ -243,31 +243,6 @@ class SandboxTests(unittest.TestCase):
                 shutil.rmtree(self.output)
                 self.calls.clear()
 
-    def test_comment_only_skip_has_no_analysis_report_or_property_outcomes(self):
-        async def skipped(*args, output, **kwargs):
-            self.calls.append("extract")
-            save(output / "extraction.json", {"completed": False, "status": "skipped",
-                                              "diagnostic": "Only comments changed"})
-            return []
-        def noop(command, **kwargs):
-            self.calls.append("noop")
-            self.assertEqual(command, ["safeoutputs", "noop", "."])
-            self.assertEqual(json.loads(kwargs["input"]), {"message": "NFV skipped: Only comments changed"})
-            return SimpleNamespace(returncode=0, stdout="queued", stderr="")
-        self.environment.update(self.summary_environment())
-        self.assertEqual(self.execute(extract=skipped, submit=noop, main=True), 0)
-        status = json.loads((self.output / "review-status.json").read_text())
-        self.assertEqual((status["status"], status["publication"]), ("skipped", "not_needed"))
-        self.assertFalse(status["completed"])
-        self.assertFalse(status["analysis_completed"])
-        self.assertNotIn("outcomes", status)
-        self.assertEqual(self.calls, ["extract", "noop"])
-        for name in ("proposals.json", "report.json", "comment.md"):
-            self.assertFalse((self.output / name).exists())
-        summary = json.loads((self.output / "summary.json").read_text())
-        self.assertEqual(summary["status"], "skipped")
-        self.assertIsNone(summary["counts"])
-
     def test_retry_cannot_overwrite_the_first_attempt_status_or_resubmit(self):
         self.assertEqual(self.execute(main=True), 0)
         path = self.output / "review-status.json"

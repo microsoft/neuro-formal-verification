@@ -207,7 +207,6 @@ class LocalTests(unittest.TestCase):
         config["backend"] = "lean"
         data, claim, _ = fixture()
         local.save(directory / "inputs" / "bundle.json", data)
-        local.save(directory / "evidence" / "extraction.json", {"completed": True})
         config["bundle_sha256"] = hashlib.sha256(
             (directory / "inputs" / "bundle.json").read_bytes()).hexdigest()
         calls = []
@@ -256,7 +255,6 @@ class LocalTests(unittest.TestCase):
         data["identity"]["source_kind"] = "local-change"
         input_path = directory / "inputs" / "bundle.json"
         local.save(input_path, data)
-        local.save(directory / "evidence" / "extraction.json", {"completed": True})
         original = input_path.read_bytes()
         config["bundle_sha256"] = hashlib.sha256(original).hexdigest()
         with patch.object(local, "preflight"), patch.object(cli, "propose", new_callable=AsyncMock,
@@ -285,39 +283,6 @@ class LocalTests(unittest.TestCase):
         self.assertFalse((directory / "evidence" / "comment.md").exists())
         with self.assertRaisesRegex(Abstain, "failed"):
             local.result(directory)
-
-    def test_comment_only_worker_is_skipped_without_a_final_report(self):
-        directory, config = self.task_directory()
-        data, _, _ = fixture()
-        input_path = directory / "inputs" / "bundle.json"
-        local.save(input_path, data)
-        config["bundle_sha256"] = hashlib.sha256(input_path.read_bytes()).hexdigest()
-        local.save(directory / "run.json", config)
-        async def skipped(*args, output, **kwargs):
-            local.save(output / "extraction.json",
-                       {"status": "skipped", "completed": False, "diagnostic": "Only comments changed"})
-            return []
-        with patch.object(local, "preflight"), patch.object(cli, "propose", side_effect=skipped), \
-                patch.object(cli, "audit") as audit:
-            self.assertEqual(local.worker(directory), 0)
-        audit.assert_not_called()
-        self.assertEqual(local.status(directory)["status"], "skipped")
-        self.assertFalse((directory / "evidence" / "report.json").exists())
-        with self.assertRaisesRegex(Abstain, "skipped"):
-            local.result(directory)
-
-    def test_incomplete_local_extraction_never_starts_analysis(self):
-        directory, config = self.task_directory()
-        data, _, _ = fixture()
-        input_path = directory / "inputs" / "bundle.json"
-        local.save(input_path, data)
-        config["bundle_sha256"] = hashlib.sha256(input_path.read_bytes()).hexdigest()
-        local.save(directory / "evidence" / "extraction.json", {"completed": False})
-        with patch.object(local, "preflight"), patch.object(cli, "propose", new_callable=AsyncMock,
-                                                           return_value=[]), \
-                patch.object(cli, "audit") as audit, self.assertRaisesRegex(Abstain, "extraction is incomplete"):
-            local.execute(directory, config)
-        audit.assert_not_called()
 
     def test_native_lifecycle_survives_parent_and_cancels_only_owned_process(self):
         directory, _ = self.task_directory()

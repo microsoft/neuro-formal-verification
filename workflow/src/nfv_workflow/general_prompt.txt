@@ -28,10 +28,6 @@ body-defined, source-derived helpers with exact source tags. Analyze captured
 callers for intent and applicability, but do not assume they are the only callers
 or restrict entry inputs merely to the arguments they happen to pass.
 They are not additional entry computations. Every other call is environment. The
-For source-inferred claims, claim.source_quote binds the quote to its captured
-path, exact line range and text. claim.lines are separate changed anchors and
-need not contain that quote. Never move the quote to a changed line or treat a
-changed anchor as the quote's location. The
 environment-only excerpts provide bounded declarations and comments, never a
 request to reconstruct an omitted implementation. Use their weakest justified
 contracts and explicit abstract inputs for undocumented results. Disclose

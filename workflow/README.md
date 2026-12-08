@@ -43,17 +43,12 @@ even after merge. Retries require an explicit rerun. Both sessions require
 
 **Installation:** [Onboarding](ONBOARDING.md).
 Installation and upgrades default to the latest published stable NFV release,
-resolved once to an immutable commit SHA. Keep the workflow package and
-`NFV_RELEASE_SHA` pinned to that same commit.
+resolved once to an immutable commit SHA.
 
 NFV releases are public and need no separate download credential. Inference uses
 the configured Copilot PAT or explicitly approved organization billing; client
 repository access and publication use the job-scoped Actions token.
 New installations default to `gpt-5.6-sol`; an explicit approved model overrides it.
-This repository reuses the same workflows for organization-billed self-review;
-the installer still defaults client installations to PAT billing and rewrites
-the workflow permissions for the selected mode. See
-[self-review configuration](MAINTAINER.md#self-review-configuration).
 
 The PR workflow sources and generated locks use pinned gh-aw **v1.4.5**
 (an upstream prerelease containing the reusable-call accounting fix). The reusable
@@ -69,13 +64,6 @@ attempt. A later source-context block retains that reservation.
 
 The workflows must exist in the target branch/PR merge ref; installing NFV does
 not add them to older branches.
-
-When no changed function is inspectable, a confirmed C/C++ comment-only change
-is recorded as `skipped`, with a reason and no analysis report or property
-outcomes. Confirmation compares captured immutable base/head code after masking
-comments. Missing context, unsupported boundaries and malformed source remain
-visible failures, not successful empty reviews. Local runs expose the same
-`skipped` status and do not produce a final report.
 
 <a id="upgrade-an-existing-installation"></a>
 
@@ -162,14 +150,6 @@ These installs and the build download trusted NFV source temporarily; no
 user-maintained NFV checkout or prebuilt registry image is assumed. They do
 not run inference. Keep the SHA-pinned launcher, skill, guide and image together
 when upgrading.
-
-Loading the skill does not install its launcher. Before collecting a PR, run
-`"$NFV_HOME/venv/bin/nfv-workflow" local start --help` and confirm `--pr`,
-`--runtime` and `--backend` are available. Always use that absolute executable,
-not a global `nfv-workflow` found on PATH. If `local` or `start` is rejected,
-the skill and CLI do not match; use the isolated installation above rather
-than upgrading global packages. This is not an Ubuntu or Docker diagnostic.
-Docker packages the worker, not the host launcher; check `docker info` separately.
 
 **Use a published image instead of building.** If the selected stable release
 has a successful **Publish NFV container** run, use the exact GHCR digest from
@@ -343,12 +323,6 @@ call and 1,800 seconds per property. Empty responses are terminal infrastructure
 failures, not formal outcomes or unfinished work. They are not retried as
 transient errors; remaining properties or benchmark entries still run.
 Infrastructure failures retain evidence and make the workflow unsuccessful.
-Dafny witness responses are checked before constructing proof inputs. Missing or
-malformed concrete values consume a witness slot without a proof attempt;
-their diagnostics and the preceding verification result remain in the evidence.
-Exhausting that search is not a proof of correctness. Unexpected NFV implementation
-exceptions retain their type and traceback as global infrastructure failures,
-not ordinary property outcomes, and prevent successful report publication.
 One `NFV_REVIEW_BUDGETS` repository JSON variable can set the same repair, witness
 and timeout limits for both backends and the benchmark; each run freezes its
 resolved configuration. Lean uses tactic-only proof repairs, with the separate
@@ -461,8 +435,7 @@ Local benchmark setup and explicitly approved
 [local nfv-micro-bench](MAINTAINER.md#local-nfv-micro-bench); they are separate
 from reviewing a PR.
 The independent [micro-benchmark](MAINTAINER.md#nightly-nfv-micro-bench) does not
-run in client repositories and uses organization-level Copilot billing through
-the job-scoped Actions token; its Discussion dashboard receives append-only
+run in client repositories; its Discussion dashboard receives append-only
 snapshot comments. Its [README statistics card](MAINTAINER.md#readme-statistics-card-github-pages)
 refreshes from persistent archives through GitHub Pages without per-run commits.
 The public leaderboard and README card temporarily withhold Lean results until

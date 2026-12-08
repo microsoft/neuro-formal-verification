@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from nfv_workflow.general import (LANGUAGE_GUIDES, Limits, json_answer, reachable, run,
                                   select_properties, validate_finding, validate_verification)
-from nfv_workflow.general_gates import annotate, validate_translation, witness_bridge
+from nfv_workflow.general_gates import annotate, validate_translation
 from nfv_workflow.github import Abstain
 from nfv_workflow.publish import dafny_block, relevant_code, render, source_block, source_calls
 
@@ -257,52 +257,6 @@ class GeneralTests(unittest.TestCase):
         self.assertEqual(sum(op == "verify" for op, _ in verifier.operations), 3)
         records = json.loads(next(self.directory.glob("*/refutation-search.json")).read_text())
         self.assertIn("Repeated witness", records[1]["diagnostic"])
-
-    def test_invalid_witness_payloads_do_not_reach_proofs_or_pollute_frozen_translation(self):
-        for payload in (None, [], "none", 7, {"n": None}, {"wrong": 2}):
-            with self.subTest(payload=payload):
-                bundle, claim, translation = fixture()
-                translation.pop("witness")
-                verifier = FailingVerifier()
-                report = self.execute(bundle, claim, Chat([
-                    translation, {"witness": payload, "explanation": "No concrete counterexample is available."}]),
-                    verifier=verifier, limits=refutation_limits(proof_rounds=0))
-                self.assertFalse(report["errors"], report)
-                self.assertEqual(report["properties"][0]["status"], "resources exhausted")
-                self.assertIn("witness", report["failures"][0]["diagnostic"].lower())
-                self.assertEqual([op for op, _ in verifier.operations], ["resolve", "verify"])
-                record = json.loads(next(self.directory.glob("*/refutation-search.json")).read_text())[0]
-                self.assertTrue(record["diagnostic"])
-                self.assertEqual(record["verification"]["stdout"], "not proved")
-                self.assertEqual(record["explanation"], "No concrete counterexample is available.")
-                frozen = json.loads(next(self.directory.glob("*/translation.json")).read_text())
-                self.assertNotIn("witness", frozen)
-                with self.assertRaises(Abstain):
-                    witness_bridge(translation["model"], translation["entry_point"], payload)
-
-    def test_initial_null_witness_is_explicitly_rejected_before_bridging(self):
-        bundle, claim, translation = fixture()
-        translation["witness"] = None
-        verifier = FailingVerifier()
-        report = self.execute(bundle, claim, Chat([translation]), verifier=verifier,
-                              limits=refutation_limits(proof_rounds=0))
-        self.assertIn("no concrete witness was supplied", report["failures"][0]["diagnostic"])
-        self.assertFalse(report["errors"])
-        self.assertEqual([op for op, _ in verifier.operations], ["resolve", "verify"])
-        self.assertNotIn("witness", json.loads(next(self.directory.glob("*/translation.json")).read_text()))
-
-    def test_unexpected_implementation_errors_are_global_with_retained_tracebacks(self):
-        bundle, claim, translation = fixture()
-        with patch("nfv_workflow.general.witness_bridge", side_effect=TypeError("unexpected fixture failure")):
-            report = self.execute(bundle, claim, Chat([translation]), verifier=FailingVerifier())
-        self.assertFalse(report["properties"])
-        self.assertFalse(report["failures"])
-        self.assertIn("Unexpected NFV TypeError", report["errors"][0])
-        failure = report["infrastructure_failures"][0]
-        self.assertEqual((failure["kind"], failure["error_type"]), ("internal", "TypeError"))
-        self.assertIn("Traceback (most recent call last)", failure["traceback"])
-        saved = json.loads(next(self.directory.glob("*/infrastructure-failure.json")).read_text())
-        self.assertEqual(saved, failure)
 
     def test_stage_objects_parse_without_accepting_surrounding_commentary(self):
         _, _, translation = fixture()

@@ -20,34 +20,6 @@ If this skill is copied into another repository, read that guide from the same
 trusted NFV revision as the installed runtime. Never install dependencies from
 the repository being inspected.
 
-## Resolve the launcher first
-
-Before collecting PR metadata or preparing a run, resolve the separately
-installed launcher for the approved NFV release SHA. Loading this skill does
-not install or upgrade the CLI. Never select an unqualified `nfv-workflow`
-from PATH: it may belong to an older or unrelated installation.
-
-The documented Docker setup uses Bash on Linux or WSL. In that environment,
-replace `APPROVED_NFV_SHA` with the selected release's full commit SHA:
-
-```bash
-NFV_CLI="$HOME/.local/share/nfv/APPROVED_NFV_SHA/venv/bin/nfv-workflow"
-"$NFV_CLI" local start --help
-```
-
-Confirm that help succeeds and includes `--pr`, `--runtime` and `--backend`.
-Use this exact absolute launcher path for every command below. If it is
-missing or rejects `local` or `start`, stop review preparation and follow the
-matching guide's isolated installation steps; never upgrade a global Python
-environment or silently fall back to another executable. A missing subcommand
-is a skill/CLI version mismatch, not evidence that Ubuntu or Docker is missing.
-
-For Docker, also check `docker info` and run
-`docker run --rm --network none TRUSTED_IMAGE local start --help`
-using the matching trusted image.
-The container packages worker dependencies, but the host still needs the
-compatible launcher. These checks do not authorize or start inference.
-
 ## Before starting
 
 1. Confirm the requested mode: committed base/head change plus explicit intent,
@@ -83,9 +55,9 @@ compatible launcher. These checks do not authorize or start inference.
 
 From the inspected repository, using the separately installed trusted CLI:
 
-```bash
-"$NFV_CLI" local start --base dev --head HEAD \
-  --intent-file ./intent.md --model APPROVED_MODEL --authorize-inference
+```powershell
+nfv-workflow local start --base dev --head HEAD `
+  --intent-file .\intent.md --model APPROVED_MODEL --authorize-inference
 ```
 
 Add `--runtime docker --image TRUSTED_IMAGE` for the dependency container.
@@ -97,9 +69,9 @@ Never use agent-authored context prose as a contract.
 
 For a PR, use its GitHub URL instead of base/head:
 
-```bash
-"$NFV_CLI" local start --pr https://github.com/OWNER/REPO/pull/NUMBER \
-  --runtime docker --image TRUSTED_IMAGE \
+```powershell
+nfv-workflow local start --pr https://github.com/OWNER/REPO/pull/NUMBER `
+  --runtime docker --image TRUSTED_IMAGE `
   --model APPROVED_MODEL --authorize-inference
 ```
 
@@ -111,7 +83,7 @@ and hosts other than `github.com` fail explicitly. Manual local reviews can
 inspect fork PRs as data; this does not change the Actions workflow's fork
 exclusion or its automatic-review admission records.
 
-`--event ./event.json` remains available for an actual saved GitHub PR event.
+`--event .\event.json` remains available for an actual saved GitHub PR event.
 Choose only one of `--pr`, `--event`, or base/head. An optional `--intent-file`
 supplies additional explicit intent. Never fabricate PR identities or check out
 PR-head code. A local manual review is separate from the installed Actions workflow.
@@ -125,10 +97,10 @@ There is no automatic notification integration.
 
 ## Inspect, retrieve and cancel
 
-```bash
-"$NFV_CLI" local status RUN_ID
-"$NFV_CLI" local result RUN_ID
-"$NFV_CLI" local cancel RUN_ID
+```powershell
+nfv-workflow local status RUN_ID
+nfv-workflow local result RUN_ID
+nfv-workflow local cancel RUN_ID
 ```
 
 Use the same working directory, or the same explicit `--runs-dir` before the
@@ -154,10 +126,10 @@ revision and supply its exact release SHA. Without an NFV checkout, retrieve
 `paper/data/nl2post_safe.json` through the read-only GitHub API at that same
 approved SHA, keeping it unchanged in the personal NFV installation directory.
 
-```bash
-"$NFV_CLI" local start --benchmark --backend dafny \
-  --dataset TRUSTED_NFV_CHECKOUT/paper/data/nl2post_safe.json \
-  --release-sha TRUSTED_NFV_SHA --entries 5 \
+```powershell
+nfv-workflow local start --benchmark --backend dafny `
+  --dataset TRUSTED_NFV_CHECKOUT\paper\data\nl2post_safe.json `
+  --release-sha TRUSTED_NFV_SHA --entries 5 `
   --model APPROVED_MODEL --authorize-inference
 ```
 

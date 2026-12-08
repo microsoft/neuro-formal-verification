@@ -29,10 +29,6 @@ Missing bodies are environment: use weakest justified contracts from captured
 code/comments and explicit unconstrained value parameters for unknown results.
 Record every helper and its source justification in environment. Never invent
 an omitted implementation or assume the selected property.
-For source-inferred claims, claim.source_quote binds the quote to its captured
-path, exact line range and text. claim.lines are separate changed anchors and
-need not contain that quote. Never move the quote to a changed line or treat a
-changed anchor as the quote's location.
 
 Honor language_semantics, preserving numeric types, widths, overflow, evaluation
 order, aliasing, mutable state, exceptions and termination as relevant. Python

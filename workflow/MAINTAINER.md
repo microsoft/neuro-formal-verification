@@ -8,39 +8,6 @@ To review a PR, choose [AW-based or Docker-based review](README.md#choose-how-to
 Installing the AW reviewer in a repository? Use [onboarding](ONBOARDING.md).
 Repository variables and secrets are in [configuration](REFERENCE.md).
 
-## Self-review configuration
-
-This repository uses the existing `nfv-pr-review` and `nfv-source-context`
-workflows for self-review, with organization billing in all three
-`copilot-requests` permission scopes. There are no separate self-review copies.
-The installer defaults to PAT billing for clients and rewrites these permissions
-unless organization billing is explicitly selected.
-
-The self-review configuration is `NFV_MODEL=claude-opus-5.5` and
-`NFV_BACKEND=dafny`. The organization must allow CLI billing and the selected
-model; permission declarations alone do not prove policy or model access.
-Inference uses the job-scoped Actions token, without PAT fallback.
-
-Keep the reviewer disabled while merging its configuration PR. After merge and
-approval to activate, verify the merged source and compiled billing permissions,
-then set and read back the approved runtime release before enabling. The
-selected stable runtime is v0.1.5:
-
-```text
-gh variable set NFV_MODEL --repo microsoft/neuro-formal-verification --body claude-opus-5.5
-gh variable get NFV_MODEL --repo microsoft/neuro-formal-verification
-gh variable set NFV_BACKEND --repo microsoft/neuro-formal-verification --body dafny
-gh variable get NFV_BACKEND --repo microsoft/neuro-formal-verification
-gh variable set NFV_RELEASE_SHA --repo microsoft/neuro-formal-verification --body ea8bcabad0a96102a448269c6f76ee0b90fe6bcf
-gh variable get NFV_RELEASE_SHA --repo microsoft/neuro-formal-verification
-```
-
-These are maintainer-owned workflow sources, not a client package installation;
-the generic installer's package-pin activation checks do not apply. Do not
-reinstall the package over these sources. Leave unrelated workflows and their
-settings unchanged. Activation and a separate billable pilot require approval;
-NFV remains advisory, never a required merge check.
-
 ## Connected NFV workflows
 
 AW review, local review and the benchmark share the native PR-review engine,
@@ -165,11 +132,9 @@ full `sha-<commit>` tags are published; no `latest` tag is maintained. Existing
 tags are refused. Failures may leave a partial publication; inspect and
 reconcile it manually rather than rerunning or overwriting images.
 
-After pushing, publication resolves both exact registry tags and requires a
-valid, matching SHA-256 digest; it does not select a local image's first
-`RepoDigests` entry. The run summary and `nfv-image-reference` artifact record
-that pullable digest, with the release version and full source SHA in the
-summary. Clients must pin that digest and use a matching launcher/skill revision. Digest and source labels
+The run summary and `nfv-image-reference` artifact record the pullable digest,
+with the release version and full source SHA in the summary. Clients must pin
+that digest and use a matching launcher/skill revision. Digest and source labels
 are provenance, not independent proof of source/image equivalence. Registry
 tags can be changed by other package writers; restrict package write access.
 An administrator may need to allow Actions package creation, grant this
@@ -595,20 +560,13 @@ bundled Z3, or Lean 4.19.0 with bundled Std. The selected backend is frozen in t
 prepared manifests, checked before each worker starts and revalidated against
 native evidence during publication. Unsupported values fail without fallback.
 
-Use an organization-owned repository with Copilot CLI billing and the selected
-model enabled by organization policy. Benchmark inference uses the job-scoped
-`GITHUB_TOKEN` with `copilot-requests: write`, never the `COPILOT_GITHUB_TOKEN`
-secret or a personal-billing fallback. Source checkout and repository API
-operations also use the job-scoped token; no release credential is needed.
-Confirm model access and
-organization billing attribution with a separately approved five-entry pilot
-before enabling full scheduled sweeps. Policy or inference authentication failures
-remain visible; the ownership preflight does not validate organization policy.
+Use the personal-credit `COPILOT_GITHUB_TOKEN` PAT. Source checkout and repository
+API operations use the job-scoped `GITHUB_TOKEN`; no release credential is needed.
 Enable Discussions and set `NFV_DISCUSSION_CATEGORY`
 to an existing category (default `General`). Only the publisher's job-scoped
 `GITHUB_TOKEN` publishes by adding Discussions and comments, never editing them.
-No separate publication credential is needed. Invalid repository ownership,
-missing categories or oversized budgets fail preflight before model calls.
+No separate publication credential is needed. Missing credentials/category or
+oversized budgets fail preflight before model calls.
 
 Set **`NFV_BENCH_ENABLED=true`** to opt in. Both scheduled and manual sweeps
 require it. The schedules are **08:17 UTC daily** (Dafny) and

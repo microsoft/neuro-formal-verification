@@ -80,7 +80,7 @@ def prepare(source, output, repo, run_id, attempt, model, backend, control_sha, 
     if str(run_id) == old["run_id"]:
         raise Abstain("Continuation must have its own Actions run")
     run = {**old, "run_id": str(run_id), "sweep_id": f"{run_id}-{attempt}",
-           "started_at": bench.now(), "billing": "organization",
+           "started_at": bench.now(),
            "continuation": {"source_run_id": old["run_id"], "source_sweep_id": old["sweep_id"],
                             "source_sha256": snapshot(source), "control_sha": control_sha,
                             "reused": summary.get("attempted", summary["evaluated"]), "pending": len(pending),
@@ -106,13 +106,12 @@ def validated_plan(prepared):
     plan = bench.load(Path(prepared) / "continuation.json")
     run = manifest["run"]
     original = {key: value for key, value in run.items()
-                if key not in ("run_id", "sweep_id", "started_at", "continuation", "billing")}
+                if key not in ("run_id", "sweep_id", "started_at", "continuation")}
     expected = {key: value for key, value in plan["source_run"].items()
-                if key not in ("run_id", "sweep_id", "started_at", "billing")}
+                if key not in ("run_id", "sweep_id", "started_at")}
     pending = set(plan["pending"])
     shards = sorted({case["shard"] for case in manifest["cases"] if case["id"] in pending})
-    if (original != expected or run.get("billing") != "organization"
-            or len(pending) != run["continuation"]["pending"]
+    if (original != expected or len(pending) != run["continuation"]["pending"]
             or bench.digest(plan["pending"]) != run["continuation"]["pending_sha256"]
             or not pending <= {case["id"] for case in manifest["cases"]}
             or shards != plan["shards"]

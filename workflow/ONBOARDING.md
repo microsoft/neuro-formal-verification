@@ -48,10 +48,6 @@ for variables, and [PRIVACY](../PRIVACY) for data handling.
    sets `NFV_MODEL` and, with `--backend`, `NFV_BACKEND`, and opens a
    **draft installation PR**. The selected release must support Lean when chosen;
    never substitute a development tip or silently fall back to Dafny.
-   The installer preserves a default client PR template and appends installation
-   details separately, without running template commands or checking validation
-   boxes. Select a template manually if only named choices exist, and review
-   client-specific title/commit conventions before marking ready.
    Keep it draft until both source/compiled inference gates and an unset
    `NFV_RELEASE_SHA` are verified. Leave that variable unset through marking
    ready and merging; never run or require NFV on its own installation PR.
@@ -60,10 +56,7 @@ for variables, and [PRIVACY](../PRIVACY) for data handling.
 4. **Merge and activate.** After approval and merge, use the installer's printed
    `--enable-after-merge` command. It disables the registered reviewer, validates
    the merged configuration and matching package pins, sets and reads back
-   `NFV_RELEASE_SHA`, then enables and verifies `active` with bounded state
-   read-back retries. Unconfirmed enablement triggers a safety disable; diagnostics
-   retain observed states and explicitly report if disablement also fails.
-   The runtime pin remains set after this rollback. Leave it gated off or
+   `NFV_RELEASE_SHA`, then enables and verifies `active`. Leave it gated off or
    disabled if any check fails. Keep unrelated CI enabled and NFV advisory,
    never a required merge check.
 

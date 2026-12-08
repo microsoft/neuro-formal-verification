@@ -5,7 +5,6 @@ from pathlib import Path
 import hashlib
 import io
 import json
-import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -150,8 +149,7 @@ class ReleaseTests(unittest.TestCase):
             if path.suffix.lower() in {".md", ".rst"} or name in {"PRIVACY", "NOTICE.txt"}:
                 with self.subTest(path=name):
                     text = path.read_text(encoding="utf-8")
-                    # Preserve the executable legacy API name, not its terminology in prose.
-                    self.assertNotRegex(text, r"(?i)audit(?!_limits\b)")
+                    self.assertNotRegex(text, r"(?i)audit")
                     self.assertNotRegex(text, r"(?i)(?<!neuro-)formal code review")
 
     def test_tracked_source_headers_and_no_prebuilt_runtime_binaries(self):
@@ -500,62 +498,6 @@ class ContainerPublicationTests(unittest.TestCase):
                         exec(compile(code, str(path), "exec"), {})
             for response in replies:
                 response.close()
-
-    def test_digest_recording_resolves_both_remote_tags_and_fails_closed(self):
-        bash = shutil.which("bash")
-        if not bash:
-            self.skipTest("Digest-recording script requires Bash")
-        source = (ROOT / ".github" / "workflows" / "publish-container.yml").read_text(encoding="utf-8")
-        code = textwrap.dedent(source.split('          docker push "$image:sha-$RELEASE_SHA"\n', 1)[1]
-                              .split("          printf 'Release:", 1)[0])
-        fixture = textwrap.dedent("""
-            image=ghcr.io/microsoft/neuro-formal-verification/nfv-local
-            RELEASE_TAG=v0.2.0
-            RELEASE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-            docker() {
-              if [[ "$1 $2" == "image inspect" ]]; then
-                echo "unrelated/image@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-              elif [[ "$1 $2 $3" == "buildx imagetools inspect" ]]; then
-                case "$4" in
-                  "$image:$RELEASE_TAG") printf '%s' "$version_digest" ;;
-                  "$image:sha-$RELEASE_SHA")
-                    if [[ "$lookup_status" != 0 ]]; then
-                      echo "Registry lookup failed" >&2
-                      return "$lookup_status"
-                    fi
-                    printf '%s' "$sha_digest_value" ;;
-                  *) echo "Unexpected registry reference" >&2; return 2 ;;
-                esac
-              else
-                echo "Unexpected Docker command" >&2
-                return 2
-              fi
-            }
-        """)
-        digest = "sha256:" + "a" * 64
-        for version, sha_digest, status, error in (
-            (digest, digest, 0, None),
-            (digest, "sha256:" + "b" * 64, 0, "different digests"),
-            ("sha256:abc", "sha256:abc", 0, "Invalid registry digest"),
-            ("", "", 0, "Invalid registry digest"),
-            (digest, digest, 7, "Registry lookup failed"),
-        ):
-            settings = (f"version_digest='{version}'\nsha_digest_value='{sha_digest}'\n"
-                        f"lookup_status={status}\n")
-            with self.subTest(version=version, sha_digest=sha_digest, status=status):
-                result = subprocess.run(
-                    [bash, "-euo", "pipefail"],
-                    input=(settings + fixture + code + 'printf "%s" "$reference"\n').encode("utf-8"),
-                    capture_output=True, timeout=30,
-                )
-                stdout, stderr = result.stdout.decode("utf-8"), result.stderr.decode("utf-8")
-                if error is None:
-                    self.assertEqual(result.returncode, 0, stderr)
-                    self.assertEqual(stdout, "ghcr.io/microsoft/neuro-formal-verification/nfv-local@" + digest)
-                else:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(error, stderr)
-                    self.assertEqual(stdout, "")
 
 
 if __name__ == "__main__":

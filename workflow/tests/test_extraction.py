@@ -86,67 +86,6 @@ class ExtractionTests(ScratchTest):
         self.assertEqual(chat.requests, [])
         self.assertIs(json.loads((self.directory / "extraction.json").read_text())["completed"], False)
 
-    def comment_bundle(self, before=None):
-        head = "/* Documentation\nfree-standing prose without a star prefix\n*/\nint f() { return 1; }\n"
-        self.bundle["sources"]["src/f.cpp"] = {"text": head, "blob_sha": "a" * 40}
-        self.bundle["changed"]["src/f.cpp"] = [2]
-        self.bundle["comment_only_evidence"] = {
-            "src/f.cpp": {"head_blob_sha": "a" * 40,
-                          "base": {"text": before or head.replace("free-standing prose", "old prose"),
-                                   "blob_sha": "b" * 40}}}
-        return self.bundle
-
-    def test_confirmed_block_comment_edit_is_an_explicit_skip_without_analysis(self):
-        chat = Chat([])
-        self.assertEqual(asyncio.run(extract(self.comment_bundle(), chat, output=self.directory)), [])
-        saved = json.loads((self.directory / "extraction.json").read_text())
-        self.assertEqual(saved["status"], "skipped")
-        self.assertIn("no applicable executable code", saved["diagnostic"])
-        self.assertFalse(saved["completed"])
-        self.assertEqual(saved["proposals"], [])
-        self.assertFalse(chat.requests)
-
-    def test_missing_evidence_changed_code_and_capture_errors_are_not_comment_skips(self):
-        for case in ("missing-base", "changed-code", "malformed", "omitted", "out-of-range"):
-            with self.subTest(case=case):
-                data = self.comment_bundle()
-                if case == "missing-base":
-                    data.pop("comment_only_evidence")
-                elif case == "changed-code":
-                    data["comment_only_evidence"]["src/f.cpp"]["base"]["text"] += "int deleted = 1;\n"
-                elif case == "malformed":
-                    data["sources"]["src/f.cpp"]["text"] += "}\n"
-                elif case == "omitted":
-                    data["context_omissions"] = ["src/other.cpp: source not captured"]
-                else:
-                    data["changed"]["src/f.cpp"] = [1000]
-                with self.assertRaisesRegex(Abstain, "No inspectable"):
-                    asyncio.run(extract(data, Chat([]), output=self.directory))
-                saved = json.loads((self.directory / "extraction.json").read_text())
-                self.assertNotEqual(saved.get("status"), "skipped")
-                self.assertFalse(saved["completed"])
-                self.bundle.pop("context_omissions", None)
-
-    def test_global_code_unsupported_boundaries_and_string_literals_are_not_comment_skips(self):
-        for source in ("int changed = 1;\n", 'const char* s = R"tag(\nnot a comment\n)tag";\n',
-                       "/* unterminated\nnot a comment\n"):
-            with self.subTest(source=source):
-                data = self.comment_bundle()
-                data["sources"]["src/f.cpp"]["text"] = source
-                data["changed"]["src/f.cpp"] = [1 if source.startswith("int") else 2]
-                with self.assertRaisesRegex(Abstain, "No inspectable"):
-                    asyncio.run(extract(data, Chat([]), output=self.directory))
-
-    def test_removed_blank_line_inside_raw_literal_is_not_a_comment_only_edit(self):
-        data = self.comment_bundle()
-        head = '/* new */\nconst char* s = R"tag(first\nlast)tag";\n'
-        data["sources"]["src/f.cpp"]["text"] = head
-        data["changed"]["src/f.cpp"] = [1]
-        data["comment_only_evidence"]["src/f.cpp"]["base"]["text"] = head.replace(
-            "/* new */", "/* old */").replace("first\nlast", "first\n\nlast")
-        with self.assertRaisesRegex(Abstain, "could not be confirmed"):
-            asyncio.run(extract(data, Chat([]), output=self.directory))
-
     def test_request_limit_is_enforced_before_model_call(self):
         self.bundle["signals"][0]["text"] = "x" * REQUEST_BYTES
         chat = Chat([])

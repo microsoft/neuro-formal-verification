@@ -377,30 +377,6 @@ def collect_sources(ident, files, api, *, side="head", preferred=None):
         sources[path] = {"text": text, "blob_sha": blobs[path]["sha"]}
         captured_bytes += len(text.encode("utf-8"))
         changed[path] = lines
-    comment_only_evidence = {}
-    if side == "head":
-        from .source_context import LANGUAGES, comment_only_lines
-        candidates = [path for path in changed if comment_only_lines(
-            sources[path], changed[path], LANGUAGES.get(posixpath.splitext(path)[1].lower()))]
-        if candidates:
-            base_tree = api.request(f"{prefix}/git/trees/{ident['base_sha']}?recursive=1")
-            if not base_tree.get("truncated"):
-                base_blobs = {item["path"]: item for item in base_tree["tree"]
-                              if item["type"] == "blob" and item.get("mode") in ("100644", "100755")}
-                for path in candidates:
-                    file = next(item for item in files if item["filename"] == path)
-                    base_path = file.get("previous_filename") or path
-                    blob = base_blobs.get(base_path)
-                    if blob is None and file["status"] != "added":
-                        continue
-                    text = api.blob(repo, blob["sha"]) if blob else ""
-                    if captured_bytes + len(text.encode("utf-8")) > 6_000_000:
-                        continue
-                    captured_bytes += len(text.encode("utf-8"))
-                    comment_only_evidence[path] = {
-                        "base": {"text": text, "blob_sha": blob["sha"] if blob else None},
-                        "head_blob_sha": sources[path]["blob_sha"],
-                    }
     # Resolve quoted includes and same-basename headers first. Remaining nearby
     # declarations are a bounded lexical aid, not a claim of whole-program analysis.
     related = set()
@@ -519,8 +495,6 @@ def collect_sources(ident, files, api, *, side="head", preferred=None):
               "sources": sources, "declarations_and_preconditions": declarations[:500],
               "callee_names": sorted(calls)[:500], "context_omissions": omissions,
               "source_inventory": sorted(blobs), "source_inventory_complete": True}
-    if comment_only_evidence:
-        bundle["comment_only_evidence"] = comment_only_evidence
     if side == "base":
         bundle["head_to_base"] = head_to_base
     return bundle

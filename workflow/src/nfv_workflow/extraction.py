@@ -11,7 +11,7 @@ from pathlib import Path
 from . import read_prompt
 from .general import json_answer, save
 from .github import Abstain
-from .source_context import check_request, confirmed_comment_only, function_catalog, scoped_context
+from .source_context import check_request, function_catalog, scoped_context
 
 
 async def extract(bundle, chat, timeout=240, output=None):
@@ -25,14 +25,11 @@ async def extract(bundle, chat, timeout=240, output=None):
 
     persist()
     if not catalog["functions"]:
-        if not catalog["errors"] and confirmed_comment_only(bundle):
-            record.update(status="skipped", diagnostic="Only comments or blank lines changed; "
-                          "no applicable executable code")
-            persist()
-            return []
         if catalog["errors"]:
             raise Abstain("No inspectable changed functions: " + json.dumps(catalog["errors"]))
-        raise Abstain("No inspectable changed functions; a comment-only change could not be confirmed")
+        record["completed"] = True
+        persist()
+        return []
     functions = {item["id"]: item for item in catalog["functions"]}
     previews = []
     for item in catalog["functions"]:

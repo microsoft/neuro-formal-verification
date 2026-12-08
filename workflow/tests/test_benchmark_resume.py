@@ -113,26 +113,6 @@ class ContinuationTests(unittest.TestCase):
                 self.prepare(**overrides)
             self.assertFalse(self.prepared.exists())
 
-    def test_continuation_records_org_billing_and_preserves_original_billing(self):
-        self.run["billing"] = "personal-pat"
-        for path in (self.source / "prepared").rglob("*.json"):
-            payload = bench.load(path)
-            if "run" in payload:
-                payload["run"]["billing"] = "personal-pat"
-                bench.save(path, payload)
-        checkpoint = self.source / "evidence" / "shard-0" / "results.json"
-        payload = bench.load(checkpoint)
-        payload["run"]["billing"] = "personal-pat"
-        bench.save(checkpoint, payload)
-        before = resume.snapshot(self.source)
-        run, _ = self.prepare()
-        self.assertEqual(run["billing"], "organization")
-        _, plan = resume.validated_plan(self.prepared)
-        self.assertEqual(plan["source_run"]["billing"], "personal-pat")
-        self.retry()
-        self.assertTrue(self.finish()["completed"])
-        self.assertEqual(resume.snapshot(self.source), before)
-
     def test_terminal_infrastructure_failures_are_preserved_and_can_settle_retry_entries(self):
         def fail(directory, case, run):
             target = directory / case["id"]

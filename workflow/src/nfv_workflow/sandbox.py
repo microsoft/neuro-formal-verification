@@ -71,14 +71,7 @@ def review(status=None):
     status["stage"] = "extraction"
     require_backend()
     proposals = asyncio.run(propose(bundle, env["NFV_MODEL"], intent_only=True, output=output))
-    extraction = load(output / "extraction.json")
-    if extraction.get("status") == "skipped":
-        status["diagnostic"] = extraction["diagnostic"]
-        status["publication"] = "unconfirmed"
-        submit(output, "noop", {"message": "NFV skipped: " + extraction["diagnostic"]})
-        status["publication"] = "not_needed"
-        return {"status": "skipped", "publication": "not_needed"}
-    if extraction.get("completed") is not True:
+    if load(output / "extraction.json").get("completed") is not True:
         raise Abstain("Property extraction is incomplete")
     proposals_path = output / "proposals.json"
     save(proposals_path, proposals)
@@ -119,8 +112,8 @@ def main():
               "stage": "setup", "publication": "not_attempted"}
     try:
         summary = review(status)
-        skipped = summary.get("status") in ("superseded", "skipped")
-        status.update(status=summary["status"] if skipped else "completed", completed=not skipped)
+        superseded = summary.get("status") == "superseded"
+        status.update(status="superseded" if superseded else "completed", completed=not superseded)
         record_status(status)
         print(json.dumps(summary), flush=True)
     except (Abstain, InfrastructureFailure, OSError, ValueError, KeyError, TypeError, RuntimeError,

@@ -394,55 +394,13 @@ class AnalysisTests(unittest.TestCase):
                "quote": "int f(int n) {"}
         claim = select_properties([raw], self.bundle)[0]
         self.assertEqual(claim["lines"], [4])
-        self.assertEqual(claim["source_quote"], {"path": path, "lines": [1], "text": "int f(int n) {"})
         self.assertEqual(scoped_context(self.bundle, claim)["source_scope"]["function"], "f")
         self.assertEqual(select_properties([claim], self.bundle)[0], claim)
-        from nfv_workflow.general import validate_selected_claim
-        import hashlib
-        old_identity = {key: value for key, value in claim.items() if key not in ("id", "source_quote")}
-        self.assertEqual(claim["id"], hashlib.sha256(
-            json.dumps(old_identity, sort_keys=True).encode()).hexdigest()[:20])
-        legacy = {key: value for key, value in claim.items() if key != "source_quote"}
-        validate_selected_claim(legacy, self.bundle)
-        tampered = {**claim, "source_quote": {**claim["source_quote"], "lines": [1525]}}
-        with self.assertRaisesRegex(Abstain, "captured source quote changed"):
-            validate_selected_claim(tampered, self.bundle)
         with self.assertRaises(Abstain):
             select_properties([{**raw, "quote": "return n;"}], self.bundle)
         self.bundle["sources"][path]["text"] += "// different snapshot\n"
         with self.assertRaises(Abstain):
             select_properties([raw], self.bundle)
-
-    def test_source_quote_location_is_derived_separately_from_changed_anchor(self):
-        path = self.claim["path"]
-        record = self.bundle["sources"][path]
-        record["line_start"] = 1450
-        record["text"] = ("fn process() {\n    for _ in 0..MAX_VEC {\n        step();\n    }\n"
-                          "    self.load_program(loader, argv_vec, envp_vec, None)\n}\n")
-        path = "src/process.rs"
-        self.bundle["sources"] = {path: record}
-        self.bundle["changed"] = {path: [1454]}
-        fn = function_catalog(self.bundle)["functions"][0]
-        raw = {"function_id": fn["id"], "origin": "source", "signal_id": "source:" + path,
-               "quote": "for _ in 0..MAX_VEC {", "property": "The input vectors remain bounded.",
-               "lines": [1525], "source_quote": {"path": path, "lines": [1525]}}
-        claim = select_properties([raw], self.bundle)[0]
-        self.assertEqual(claim["lines"], [1454])
-        self.assertEqual(claim["source_quote"],
-                         {"path": path, "lines": [1451], "text": "for _ in 0..MAX_VEC {"})
-        self.assertEqual(select_properties([claim], self.bundle)[0], claim)
-        with self.assertRaisesRegex(Abstain, "exact captured-source quote"):
-            select_properties([{**raw, "quote": "for _ in 0..OTHER {"}], self.bundle)
-
-    def test_repeated_source_quote_requires_more_context_not_a_guessed_location(self):
-        path = self.claim["path"]
-        self.bundle["sources"][path]["text"] = "int f() {\n step();\n step();\n return 1;\n}\n"
-        fn = function_catalog(self.bundle)["functions"][0]
-        raw = {**self.claim, "function_id": fn["id"], "origin": "source",
-               "signal_id": "source:" + path, "quote": "step();"}
-        rejected = []
-        self.assertEqual(select_properties([raw], self.bundle, rejected=rejected), [])
-        self.assertIn("include more surrounding source", rejected[0]["diagnostic"])
 
     def test_draft_goal_syntax_is_corrected_before_the_first_typed_model_is_frozen(self):
         initial = copy.deepcopy(self.translation)

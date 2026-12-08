@@ -25,7 +25,7 @@ import uuid
 
 from .github import Abstain, collect, collect_pull_request, collect_sources, repository, sha, source_path
 
-TERMINAL = {"completed", "failed", "cancelled", "skipped"}
+TERMINAL = {"completed", "failed", "cancelled"}
 TOKEN_VARIABLES = ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 _NATIVE_CHILDREN = {}
 
@@ -474,11 +474,6 @@ def execute(directory, config):
         state(directory, "running", "extracting")
         proposals = asyncio.run(propose(load(evidence / "bundle.json"), config["model"],
                                         intent_only=True, output=evidence))
-        extraction = load(evidence / "extraction.json")
-        if extraction.get("status") == "skipped":
-            return {"status": "skipped", "diagnostic": extraction["diagnostic"]}
-        if extraction.get("completed") is not True:
-            raise Abstain("Property extraction is incomplete")
         save(evidence / "proposals.json", proposals)
         state(directory, "running", "analyzing")
         os.environ.update(NFV_BUNDLE=str(evidence / "bundle.json"), NFV_OUT=str(evidence))
@@ -599,7 +594,7 @@ def worker(directory):
     with (directory / "worker.log").open("a", encoding="utf-8", buffering=1) as log, \
             redirect_stdout(log), redirect_stderr(log):
         try:
-            outcome = execute(directory, config)
+            execute(directory, config)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, ImportError,
                 subprocess.SubprocessError) as exc:
             detail = diagnostic(exc)
@@ -619,10 +614,7 @@ def worker(directory):
         else:
             with lock:
                 finished.set()
-                if outcome and outcome.get("status") == "skipped":
-                    state(directory, "skipped", "extracting", diagnostic=outcome["diagnostic"])
-                else:
-                    state(directory, "completed", "finished")
+                state(directory, "completed", "finished")
             return 0
 
 

@@ -57,26 +57,6 @@ class SourceContextTests(unittest.TestCase):
         self.assertEqual("target", context["source_scope"]["function"])
         self.assertEqual([], context["related_functions"])
 
-    def test_cpp_continued_literals_preserve_offsets_and_function_context(self):
-        for newline in ("\n", "\r\n"):
-            source = ('const char* example6 = "first { \\\n'
-                      'second } \\\n'
-                      'last";\n'
-                      'void helper() {\n const char* text = "later";\n}\n'
-                      'int changed(int n) {\n helper();\n return n;\n}\n').replace("\n", newline)
-            with self.subTest(newline=repr(newline)):
-                clean = mask(source, "cpp")
-                self.assertEqual(len(clean), len(source))
-                self.assertEqual([i for i, char in enumerate(source) if char == "\n"],
-                                 [i for i, char in enumerate(clean) if char == "\n"])
-                self.assertEqual((2, 2), (clean.count("{"), clean.count("}")))
-                context = self.context(source, [109], line_start=101)
-                self.assertEqual(("changed", 107, 110),
-                                 tuple(context["source_scope"][key] for key in ("function", "first", "last")))
-                self.assertIn("helper", [fn["name"] for fn in context["related_functions"]])
-                with self.assertRaisesRegex(Abstain, "incomplete captured source braces"):
-                    self.context(source.rsplit("}", 1)[0], [109], line_start=101)
-
     def test_used_type_and_constant_declarations_are_environment(self):
         source = ("class Example {\n static class Cell { int value; }\n"
                   " static const int Limit = 8;\n static int target(int x) {\n"

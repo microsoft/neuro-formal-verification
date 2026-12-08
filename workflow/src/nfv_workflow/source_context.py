@@ -33,8 +33,8 @@ CONTROL = {"if", "for", "while", "switch", "catch", "match", "with", "sizeof",
            "decltype", "noexcept", "return", "assert", "SASSERT", "VERIFY"}
 LITERAL_PREFIX = (
     r'//[^\n]*|/\*[\s\S]*?\*/|R"(?P<delimiter>[^ ()\\\t\r\n]{0,16})\([\s\S]*?\)(?P=delimiter)"'
-    r'|"(?:\\[\s\S]|[^"\\])*"|`(?:\\[\s\S]|[^`\\])*`')
-LITERALS = re.compile(LITERAL_PREFIX + r"|'(?:\\[\s\S]|[^'\\])*'")
+    r'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`')
+LITERALS = re.compile(LITERAL_PREFIX + r"|'(?:\\.|[^'\\])*'")
 RUST_LITERALS = re.compile(
     r'//[^\n]*|/\*[\s\S]*?\*/|r(?P<hashes>#{0,16})"[\s\S]*?"(?P=hashes)'
     r'|"(?:\\[\s\S]|[^"\\])*"' + r"|'(?:\\.|[^'\\\n])'")
@@ -58,74 +58,6 @@ class Function:
 def mask(source, language=None):
     pattern = RUST_LITERALS if language == "rust" else LITERALS
     return pattern.sub(lambda match: "".join("\n" if c == "\n" else " " for c in match[0]), source)
-
-
-def mask_comments(source):
-    """Keep literals intact so a string-only changed line is never a comment."""
-    return LITERALS.sub(
-        lambda match: "".join("\n" if c == "\n" else " " for c in match[0])
-        if match[0].startswith(("//", "/*")) else match[0], source)
-
-
-def comment_only_lines(record, changed, language):
-    if language not in ("c", "cpp") or record.get("line_start", 1) != 1 or not changed:
-        return False
-    # Translation-phase splicing can change comments/directives across physical lines.
-    if re.search(r"\\\r?\n", record["text"]):
-        return False
-    lines = mask_comments(record["text"]).splitlines()
-    return all(type(line) is int and 1 <= line <= len(lines) and not lines[line - 1].strip()
-               for line in changed)
-
-
-def confirmed_comment_only(bundle):
-    if bundle.get("context_omissions") or not bundle["changed"]:
-        return False
-    for path, changed in bundle["changed"].items():
-        language = LANGUAGES.get("." + path.rsplit(".", 1)[-1].lower())
-        head = bundle["sources"].get(path)
-        evidence = bundle.get("comment_only_evidence", {}).get(path)
-        if (head is None or evidence is None or not comment_only_lines(head, changed, language)
-                or evidence.get("head_blob_sha") != head.get("blob_sha")):
-            return False
-        before = evidence["base"]
-        if re.search(r"\\\r?\n", before["text"]):
-            return False
-        if comment_free_code(before["text"]) != comment_free_code(head["text"]):
-            return False
-    return True
-
-
-def comment_free_code(source):
-    parts, end = [], 0
-    for match in LITERALS.finditer(source):
-        gap = source[end:match.start()]
-        if re.search(r"""["']|/\*|\*/""", gap):
-            raise Abstain("Cannot confirm comment-only changes: unsupported or unterminated source literal/comment")
-        parts.extend((gap, " " + "\n" * match[0].count("\n") if match[0].startswith(("//", "/*"))
-                      else json.dumps(match[0])))
-        end = match.end()
-    tail = source[end:]
-    if re.search(r"""["']|/\*|\*/""", tail):
-        raise Abstain("Cannot confirm comment-only changes: unsupported or unterminated source literal/comment")
-    parts.append(tail)
-    # Encode literals before dropping blank/comment lines: literal newlines are data.
-    return [line.rstrip() for line in "".join(parts).splitlines() if line.strip()]
-
-
-def source_quote(bundle, path, quote, span):
-    record = bundle["sources"][path]
-    first = record.get("line_start", 1)
-    lines = record["text"].splitlines()
-    text = "\n".join(lines[span[0] - first:span[1] - first + 1])
-    matches = list(re.finditer(r"\s+".join(re.escape(word) for word in quote.split()), text))
-    if len(matches) != 1:
-        raise Abstain("Source quote must identify one exact location in the captured function; "
-                      "include more surrounding source to disambiguate")
-    match = matches[0]
-    low = span[0] + text.count("\n", 0, match.start())
-    high = span[0] + text.count("\n", 0, match.end() - 1)
-    return {"path": path, "lines": list(range(low, high + 1)), "text": match[0]}
 
 
 def comment_start(lines, declaration):
@@ -269,16 +201,14 @@ def function_catalog(bundle):
             continue
         anchors, unscoped = defaultdict(list), []
         source_lines = record["text"].splitlines()
-        comment_lines = mask_comments(record["text"]).splitlines() if language in ("c", "cpp") else None
         offset = record.get("line_start", 1)
         source_hash = hashlib.sha256(record["text"].encode("utf-8")).hexdigest()
         for line in sorted(set(changed)):
             index = line - offset
             if not 0 <= index < len(source_lines):
                 continue
-            text = (comment_lines if comment_lines is not None else source_lines)[index].strip()
-            if (not text or (comment_lines is None and text.startswith(("//", "#", "/*", "*")))
-                    or re.fullmatch(r"[{}();\[\]]+", text)):
+            text = source_lines[index].strip()
+            if not text or text.startswith(("//", "#", "/*", "*")) or re.fullmatch(r"[{}();\[\]]+", text):
                 continue
             try:
                 anchors[entry_function(definitions, [line])].append(line)

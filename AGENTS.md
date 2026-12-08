@@ -304,8 +304,6 @@ with `gpt-5.6-sol` and 206 entries each.
 - Develop on `dev`, or use feature branches/PRs targeting `dev`.
 - Preserve intermediate commits when merging pull requests, including releases
   from `dev` to `main`. Use merge commits; do not squash-merge.
-- When merging a PR that resolves an issue, ensure that issue is closed after
-  the merge. Close it explicitly if GitHub does not close it automatically.
 - Do not commit personal or local files: `prompts.txt`, `.vscode/`,
   `.github/skills/agentic-workflows/` (from `gh aw init`), `.nfv-work/`, `.nfv-scratch/`.
 - Keep docs concise and user-facing: describe the current behaviour, with no
