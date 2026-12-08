@@ -7,8 +7,6 @@ import argparse
 import asyncio
 import json
 import os
-import re
-import subprocess
 from pathlib import Path
 
 from . import read_prompt
@@ -92,43 +90,21 @@ def inference_chat(model, stage):
     return WorkflowChat(model=model, concurrency=1, provider=provider)
 
 
-def review_backend(backend=None):
-    selected = backend if backend is not None else (os.environ.get("NFV_BACKEND") or "dafny")
-    if selected not in ("dafny", "lean"):
-        raise Abstain("NFV_BACKEND / --backend must be dafny or lean")
-    return selected
-
-
-def require_backend(backend=None):
-    """Preflight before any billable translation; no implicit backend fallback."""
-    from nfv.shared.config import DAFNY_PATH, LEAN_PATH
-    selected = review_backend(backend)
-    if not (LEAN_PATH if selected == "lean" else DAFNY_PATH):
-        raise Abstain(f"Install {'Lean 4.19.0' if selected == 'lean' else 'Dafny'} before starting billable model translation")
-    if selected == "lean":
-        try:
-            version = subprocess.run([LEAN_PATH, "--version"], capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise Abstain("Lean preflight failed before inference: " + str(exc)) from exc
-        if version.returncode or not re.match(r"^Lean \(version 4\.19\.0,", version.stdout):
-            raise Abstain("Lean reviews require Lean 4.19.0 with bundled Std; no backend fallback")
-    return selected
-
-
-async def run_general(bundle, properties, output, model, limits, followup_options=None, *, backend=None):
+async def run_general(bundle, properties, output, model, limits, followup_options=None):
     from .general import run, select_properties
     from .followups import Options, run as run_followups
     options = followup_options if followup_options is not None else Options.from_env()
-    backend = review_backend(backend)
     (Path(output) / "followups.json").unlink(missing_ok=True)
     if not select_properties(properties, bundle, rejected=[]):
         # Nothing valid to translate; run records each rejected property's audit failure.
-        return await run(bundle, properties, output, None, limits, backend=backend)
+        return await run(bundle, properties, output, None, limits)
     if not model:
         raise Abstain("General translation/repair requires an explicitly configured model")
-    require_backend(backend)
+    from nfv.shared.config import DAFNY_PATH
+    if not DAFNY_PATH:
+        raise Abstain("Install Dafny before starting billable model translation")
     async with inference_chat(model, "general") as chat:
-        report = await run(bundle, properties, output, chat, limits, backend=backend)
+        report = await run(bundle, properties, output, chat, limits)
         if report.get("completed") is True and not report["errors"] and report["findings"]:
             await run_followups(report, bundle, chat, output, limits, options)
         return report
@@ -178,11 +154,11 @@ def awf_provider():
     return provider
 
 
-async def refresh_presentation(report, bundle, model, timeout, *, output=None):
+async def refresh_presentation(report, bundle, model, timeout):
     from .presentation import refresh, validate_report
     validate_report(report, bundle)
     async with inference_chat(model, "presentation") as chat:
-        return await refresh(report, bundle, chat, timeout, output=output)
+        return await refresh(report, bundle, chat, timeout)
 
 
 def submission(path):
@@ -194,29 +170,15 @@ def submission(path):
 
 
 BUDGET_VARIABLES = (("NFV_SYNTAX_ROUNDS", "syntax_rounds"), ("NFV_PROOF_ROUNDS", "proof_rounds"),
-                    ("NFV_PROOF_ROUNDS_VERIF", "proof_rounds_verif"), ("NFV_NUM_REFUT", "num_refut"),
-                    ("NFV_VERIFIER_TIMEOUT", "verifier_timeout"), ("NFV_PROPERTY_SECONDS", "entry_seconds"),
-                    ("NFV_MODEL_TIMEOUT", "model_timeout"))
+                    ("NFV_VERIFIER_TIMEOUT", "verifier_timeout"), ("NFV_PROPERTY_SECONDS", "entry_seconds"))
 
 
-def review_limits(env=None):
-    """Resolve shared reviewer limits; central JSON overrides legacy per-field environment variables."""
+def audit_limits(env=None):
+    """Repair/time budget from trusted-step environment variables; unset or empty keeps defaults."""
     from .general import Limits
     env = os.environ if env is None else env
     values = {}
-    central = (env.get("NFV_REVIEW_BUDGETS") or "").strip()
-    if central:
-        try:
-            values = json.loads(central)
-        except ValueError as exc:
-            raise Abstain("NFV_REVIEW_BUDGETS must be a JSON object of integer budget values") from exc
-        allowed = {field for _, field in BUDGET_VARIABLES}
-        if (not isinstance(values, dict) or set(values) - allowed
-                or any(type(value) is not int or value < 0 for value in values.values())):
-            raise Abstain("NFV_REVIEW_BUDGETS contains unknown fields or non-integer budget values")
     for variable, field in BUDGET_VARIABLES:
-        if field in values:
-            continue
         raw = (env.get(variable) or "").strip()
         if raw:
             if not raw.isdigit():
@@ -228,20 +190,10 @@ def review_limits(env=None):
         raise Abstain(str(exc)) from exc
 
 
-audit_limits = review_limits
-
-
-def command_limits(args):
-    from dataclasses import replace
-    fields = ("syntax_rounds", "proof_rounds", "proof_rounds_verif", "num_refut", "verifier_timeout")
-    return replace(review_limits(), **{field: getattr(args, field) for field in fields
-                                     if getattr(args, field) is not None})
-
-
-def audit(proposals_path, limits, followup_options=None, *, render_report=True, backend=None, local=False):
+def audit(proposals_path, limits, followup_options=None, *, render_report=True):
     """Audit entry point: all inputs are fixed by trusted collection/extraction steps."""
     from .general import Limits
-    from .publish import comment, local_comment
+    from .publish import comment
     bundle_path, model = os.environ.get("NFV_BUNDLE"), os.environ.get("NFV_MODEL", "")
     output = Path(os.environ.get("NFV_OUT") or "nfv-evidence")
     if not bundle_path:
@@ -257,12 +209,7 @@ def audit(proposals_path, limits, followup_options=None, *, render_report=True, 
     save(output / "proposals.json", proposals)
     limits = limits if isinstance(limits, Limits) else Limits(*limits)
     extra = {"followup_options": followup_options} if followup_options is not None else {}
-    if backend is not None:
-        extra["backend"] = review_backend(backend)
     report = asyncio.run(run_general(bundle, proposals, output, model, limits, **extra))
-    if report.get("completed") is True and report.get("infrastructure_failures"):
-        from .outcomes import InfrastructureFailure
-        raise InfrastructureFailure("NFV infrastructure failure: " + "; ".join(report["errors"]))
     if report["errors"] or report.get("completed") is not True:
         raise Abstain("NFV audit incomplete: " + "; ".join(report["errors"] or ["analysis interrupted"]))
     summary = {"findings": len(report["findings"]), "verified": len(report.get("verified", [])),
@@ -284,29 +231,20 @@ def audit(proposals_path, limits, followup_options=None, *, render_report=True, 
                 diagnostics.append({"id": finding["candidate"]["id"], "diagnostic": str(exc)})
         if diagnostics:
             save(output / "presentation-diagnostics.json", diagnostics)
-            presentation = asyncio.run(refresh_presentation(
-                report, bundle, model, limits.model_timeout, output=output))
+            presentation = asyncio.run(refresh_presentation(report, bundle, model, limits.model_timeout))
             save(output / "presentation.json", presentation)
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     evidence = f"{server}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
-    saved_followups = optional_artifact(output / "report.json", "followups.json")
-    body = (local_comment(report, bundle, presentation, saved_followups) if local else
-            comment(report, bundle, evidence, len(proposals), presentation=presentation,
-                    followups=saved_followups))
-    (output / "comment.md").write_text(body, encoding="utf-8", newline="\n")
+    (output / "comment.md").write_text(
+        comment(report, bundle, evidence, len(proposals), presentation=presentation,
+                followups=optional_artifact(output / "report.json", "followups.json")), encoding="utf-8")
     summary["comment"] = str(output / "comment.md")
     return summary
 
 
 def main(argv=None):
-    import sys
-    argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] == "local":
-        from .local import main as local_main
-        return local_main(argv[1:])
-    parser = argparse.ArgumentParser(description="Conditional Dafny or Lean model analysis; no source execution")
+    parser = argparse.ArgumentParser(description="Conditional Dafny model analysis; no source execution")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("local", help="Asynchronous local reviews/benchmarks; see local --help")
     p = commands.add_parser("collect", help="Capture merged-PR event source and commentary using read-only API")
     p.add_argument("--event", required=True)
     p.add_argument("--event-snapshot", action="store_true",
@@ -339,38 +277,30 @@ def main(argv=None):
     p.add_argument("--bundle", required=True)
     p.add_argument("--model", required=True)
     p.add_argument("--out", required=True)
-    p = commands.add_parser("run", help="Verification followed by conditional model refutation")
-    p.add_argument("--backend", choices=("dafny", "lean"), default=None,
-                   help="Verifier (default: NFV_BACKEND, or dafny)")
+    p = commands.add_parser("run", help="Dafny-only verification followed by conditional model refutation")
     p.add_argument("--bundle", required=True)
     p.add_argument("--properties", required=True)
     p.add_argument("--model", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--syntax-rounds", type=int, default=None)
-    p.add_argument("--proof-rounds", type=int, default=None)
-    p.add_argument("--proof-rounds-verif", type=int, default=None)
-    p.add_argument("--num-refut", type=int, default=None)
-    p.add_argument("--verifier-timeout", type=int, default=None)
+    p.add_argument("--syntax-rounds", type=int, default=6)
+    p.add_argument("--proof-rounds", type=int, default=10)
+    p.add_argument("--verifier-timeout", type=int, default=60)
     followup_arguments(p)
     p = commands.add_parser("check", help="Offline strict scalar-path checking; no inference or publication")
     p.add_argument("--bundle", required=True)
     p.add_argument("--proposals", required=True)
     p.add_argument("--out", required=True)
     p = commands.add_parser("evaluate", help="Fresh trusted collection and checking of AW output")
-    p.add_argument("--backend", choices=("dafny", "lean"), default=None)
     p.add_argument("--event", required=True)
     p.add_argument("--submission", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--mode", choices=("general", "scalar"), default="general")
     p.add_argument("--model", default=os.environ.get("NFV_MODEL", ""))
-    p.add_argument("--syntax-rounds", type=int, default=None)
-    p.add_argument("--proof-rounds", type=int, default=None)
-    p.add_argument("--proof-rounds-verif", type=int, default=None)
-    p.add_argument("--num-refut", type=int, default=None)
-    p.add_argument("--verifier-timeout", type=int, default=None)
+    p.add_argument("--syntax-rounds", type=int, default=6)
+    p.add_argument("--proof-rounds", type=int, default=10)
+    p.add_argument("--verifier-timeout", type=int, default=60)
     followup_arguments(p)
     p = commands.add_parser("audit", help="Agent-sandbox run on the trusted bundle; writes a PR review")
-    p.add_argument("--backend", choices=("dafny", "lean"), default=None)
     p.add_argument("--proposals", required=True)
     followup_arguments(p)
     p = commands.add_parser("present", help="Agent reverse-mapping of accepted evidence; no proof rerun or publication")
@@ -431,11 +361,10 @@ def main(argv=None):
             save(args.out, asyncio.run(propose(load(args.bundle), args.model, intent_only=True,
                                               output=Path(args.out).parent)))
         elif args.command == "run":
-            limits = command_limits(args)
+            from .general import Limits
+            limits = Limits(args.syntax_rounds, args.proof_rounds, args.verifier_timeout)
             options = followup_options(args)
             extra = {"followup_options": options} if options is not None else {}
-            if args.backend is not None:
-                extra["backend"] = args.backend
             report = asyncio.run(run_general(load(args.bundle), load(args.properties), args.out, args.model, limits, **extra))
             print(json.dumps({"findings": len(report["findings"]), "errors": report["errors"]}))
             if report["errors"]:
@@ -453,15 +382,12 @@ def main(argv=None):
             save(output / "bundle.json", bundle)
             save(output / "proposals.json", proposals)
             if args.mode == "general":
-                limits = command_limits(args)
+                from .general import Limits
+                limits = Limits(args.syntax_rounds, args.proof_rounds, args.verifier_timeout)
                 options = followup_options(args)
                 extra = {"followup_options": options} if options is not None else {}
-                if args.backend is not None:
-                    extra["backend"] = args.backend
                 report = asyncio.run(run_general(bundle, proposals, output, args.model, limits, **extra))
             else:
-                if review_backend(args.backend) != "dafny":
-                    raise Abstain("The legacy scalar checker supports Dafny only; use --mode general for Lean")
                 report = check(bundle, proposals, output)
             has_findings = bool(report["findings"]) and not report["errors"]
             if os.environ.get("GITHUB_OUTPUT"):
@@ -471,7 +397,7 @@ def main(argv=None):
             if report["errors"]:
                 return 1
         elif args.command == "audit":
-            summary = audit(args.proposals, audit_limits(), followup_options(args), backend=args.backend)
+            summary = audit(args.proposals, audit_limits(), followup_options(args))
             print(json.dumps(summary))
             if summary["errors"]:
                 return 1
@@ -488,13 +414,11 @@ def main(argv=None):
                 from .followups import validate_artifact
                 validate_artifact(saved_followups, report, bundle)
             output = Path(args.out)
-            targets = [output / name for name in
-                       ("presentation.json", "comment.md", "presentation-transcript.json")]
+            targets = [output / "presentation.json", output / "comment.md"]
             if any(target.resolve() in {Path(args.report).resolve(), Path(args.bundle).resolve()}
                    for target in targets):
                 raise Abstain("Presentation output cannot overwrite original evidence")
-            artifact = asyncio.run(refresh_presentation(
-                report, bundle, args.model, args.model_timeout, output=output))
+            artifact = asyncio.run(refresh_presentation(report, bundle, args.model, args.model_timeout))
             body = render(report, bundle, args.evidence_url, presentation=artifact,
                           followups=saved_followups)
             targets[0].parent.mkdir(parents=True, exist_ok=True)

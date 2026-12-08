@@ -9,7 +9,7 @@ for variables, and [PRIVACY](../PRIVACY) for data handling.
 
 1. **Prepare.** Install Git, GitHub CLI and Python 3.10+.
    Authenticate GitHub CLI and confirm access to the default model,
-   `gpt-5.6-sol`, or choose another approved Copilot model available to your account.
+   `claude-opus-5.5`, or choose another approved Copilot model available to your account.
    Use any coding agent (e.g. Copilot CLI).
    Start in a clean checkout of the target repository's default branch, with
    permission to manage Actions, secrets and variables. NFV releases are publicly
@@ -34,20 +34,16 @@ for variables, and [PRIVACY](../PRIVACY) for data handling.
    https://github.com/microsoft/neuro-formal-verification/blob/dev/workflow/ONBOARDING.md
 
    Target repository: OWNER/repo
-   Model: gpt-5.6-sol
+   Model: claude-opus-5.5
    Billing: pat
-   Review backend: dafny
    NFV release: latest stable
    ```
 
-   Replace the repository; choose `lean` for the Lean 4 backend.
-   Change the model or billing only if approved. You may
+   Replace the repository; change the model or billing only if approved. You may
    name an explicit published stable release tag instead of `latest stable`.
    The agent follows [release selection](#select-a-release), uses the selected
    release's `workflow/install.py --ref <SHA>` and its required gh-aw version,
-   sets `NFV_MODEL` and, with `--backend`, `NFV_BACKEND`, and opens a
-   **draft installation PR**. The selected release must support Lean when chosen;
-   never substitute a development tip or silently fall back to Dafny.
+   sets `NFV_MODEL` and opens a **draft installation PR**.
    Keep it draft until both source/compiled inference gates and an unset
    `NFV_RELEASE_SHA` are verified. Leave that variable unset through marking
    ready and merging; never run or require NFV on its own installation PR.
@@ -68,7 +64,7 @@ for variables, and [PRIVACY](../PRIVACY) for data handling.
 ## Upgrade an existing installation
 
 Ask the agent to upgrade, not rerun first installation. Disable new reviews and
-wait for active/queued runs to finish. Preserve the approved model, backend, billing mode,
+wait for active/queued runs to finish. Preserve the approved model, billing mode,
 secrets, budgets and local customizations.
 
 Follow [release selection](#select-a-release), then replace the package with
@@ -102,11 +98,7 @@ Show the selected **version tag and resolved SHA** before installation or upgrad
 Read the installer and release-specific guidance from that SHA, and pass the
 literal SHA explicitly to the installer (`--ref <SHA>`) or package command.
 Use its `workflow/install.py` `COMPILER` pin, not the current development pin:
-NFV v0.1.1 uses gh-aw v0.88.7; the development PR workflows use v1.4.5.
-After compilation, run the selected release's
-`python workflow/install.py --harden-locks` when documented for that release.
-The installer applies this checked no-OIDC policy automatically; upgrades must
-apply it too before committing either lock.
+NFV v0.1.1 uses gh-aw v0.88.7; the development workflows use v1.2.2.
 Do not silently replace a different installed compiler.
 This also works with older released installers whose omitted `--ref` defaults
 to a branch tip. Keep this release-selection policy when using older copied

@@ -17,10 +17,8 @@ from .model import render_model, select_candidates
 from .source_binding import bind_source
 
 
-class Verifier:
-    """Run a trusted backend worker without GitHub or inference credentials."""
-
-    extension = "dfy"
+class Dafny:
+    """Use the released NFV backend, but strip credentials from its process."""
 
     def __init__(self, timeout=60):
         self.timeout = timeout
@@ -33,11 +31,11 @@ class Verifier:
 
     def run(self, source, directory, operation="verify", filter_symbol=""):
         directory.mkdir(parents=True, exist_ok=True)
-        path, result_path = directory / f"model.{self.extension}", directory / "verifier.json"
-        path.write_text(source, encoding="utf-8", newline="\n")
+        path, result_path = directory / "model.dfy", directory / "verifier.json"
+        path.write_text(source, encoding="utf-8")
         keep = {"PATH", "SYSTEMROOT", "WINDIR", "DOTNET_ROOT", "DOTNET_ROOT_X64",
                 "HOME", "USERPROFILE", "LANG", "LC_ALL", "PATHEXT",
-                "NFV_DAFNY_PATH", "NFV_Z3_PATH", "NFV_LEAN_PATH", "PYTHONPATH"}
+                "NFV_DAFNY_PATH", "NFV_Z3_PATH", "PYTHONPATH"}
         env = {k: v for k, v in os.environ.items() if k.upper() in keep}
         env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
         try:
@@ -55,10 +53,6 @@ class Verifier:
             return result
         except subprocess.TimeoutExpired:
             return {"outcome": "timeout", "exit_code": None, "stdout": "", "stderr": ""}
-
-
-class Dafny(Verifier):
-    """Dafny's default verify/resolve operations."""
 
 
 def accepted(result):

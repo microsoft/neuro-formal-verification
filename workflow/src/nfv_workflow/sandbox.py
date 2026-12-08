@@ -12,9 +12,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .cli import audit, audit_limits, awf_provider, collection_status, load, propose, save, require_backend
+from .cli import audit, audit_limits, awf_provider, collection_status, load, propose, save
 from .github import Abstain
-from .outcomes import InfrastructureFailure, InferenceFailure
+from .outcomes import InferenceFailure
 from .summary import review_summary
 
 
@@ -69,7 +69,6 @@ def review(status=None):
     status["identity"] = bundle["identity"]
     save(output / "bundle.json", bundle)
     status["stage"] = "extraction"
-    require_backend()
     proposals = asyncio.run(propose(bundle, env["NFV_MODEL"], intent_only=True, output=output))
     if load(output / "extraction.json").get("completed") is not True:
         raise Abstain("Property extraction is incomplete")
@@ -116,9 +115,9 @@ def main():
         status.update(status="superseded" if superseded else "completed", completed=not superseded)
         record_status(status)
         print(json.dumps(summary), flush=True)
-    except (Abstain, InfrastructureFailure, OSError, ValueError, KeyError, TypeError, RuntimeError,
+    except (Abstain, InferenceFailure, OSError, ValueError, KeyError, TypeError, RuntimeError,
             subprocess.SubprocessError) as exc:
-        status.update(status="infrastructure_failure", completed=True, diagnostic=str(exc))
+        status.update(status="infrastructure_failure", completed=False, diagnostic=str(exc))
         print(f"NFV sandbox audit failed: {exc}", file=sys.stderr, flush=True)
         try:
             record_status(status)

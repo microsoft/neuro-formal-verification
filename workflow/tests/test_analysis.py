@@ -23,7 +23,7 @@ from nfv_workflow.publish import dafny_block, render, text
 from nfv_workflow.repository_context import context_input, enrich, sanitize_manifest, validate_manifest
 from nfv_workflow.general_gates import BACKEND, SRC, clauses, validate_translation, with_postconditions
 from nfv_workflow.source_context import function_catalog, quoted_context, scoped_context
-from test_general import Chat, FailingVerifier, fixture, refutation_limits
+from test_general import Chat, FailingVerifier, fixture
 
 
 def success():
@@ -60,7 +60,7 @@ class AnalysisTests(unittest.TestCase):
     def execute(self, responses, verifier):
         self.chat = Chat(responses)
         return asyncio.run(run(self.bundle, [self.claim], self.directory,
-                               self.chat, refutation_limits(proof_rounds=0), verifier))
+                               self.chat, Limits(proof_rounds=0), verifier))
 
     def test_positive_proof_needs_no_witness_and_binds_public_evidence(self):
         self.translation.pop("witness")
@@ -109,7 +109,7 @@ class AnalysisTests(unittest.TestCase):
         with self.assertRaisesRegex(Abstain, "incomplete"):
             render(partial, self.bundle, "https://github.com/local/synthetic/actions/runs/123")
 
-    def test_infrastructure_failures_settle_all_properties_without_formal_verdicts(self):
+    def test_infrastructure_failure_stops_review_without_false_completion(self):
         from nfv_workflow.general import ToolFailure
         second = {**self.claim, "property": "The result is at least n."}
         for error in (InferenceFailure("Provider HTTP 403"), ToolFailure("Dafny unavailable")):
@@ -119,15 +119,13 @@ class AnalysisTests(unittest.TestCase):
                     redirect_stdout(progress):
                 report = asyncio.run(run(self.bundle, [self.claim, second], self.directory,
                                          None, Limits(), Verifier()))
-            self.assertEqual(analyze.await_count, 2)
-            self.assertIs(report["completed"], True)
-            self.assertEqual(report["errors"], [str(error), str(error)])
-            self.assertEqual(report["properties"], [])
-            self.assertEqual(len(report["infrastructure_failures"]), 2)
-            events = [json.loads(line) for line in progress.getvalue().splitlines()]
-            self.assertEqual([event["status"] for event in events], ["infrastructure failure"] * 2)
+            analyze.assert_awaited_once()
+            self.assertIs(report["completed"], False)
+            self.assertEqual(report["errors"], [str(error)])
+            self.assertEqual(len(report["properties"]), 1)
+            self.assertEqual(progress.getvalue(), "")
             self.assertEqual(json.loads((self.directory / "report.json").read_text()), report)
-            with self.assertRaisesRegex(Abstain, "infrastructure errors"):
+            with self.assertRaisesRegex(Abstain, "incomplete"):
                 render(report, self.bundle, "https://github.com/local/synthetic/actions/runs/123")
 
     def test_model_timeout_is_not_an_infrastructure_failure(self):
@@ -464,15 +462,13 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn("6 syntax repairs", report["failures"][0]["diagnostic"])
         self.assertEqual(len(self.chat.prompts), 7)
 
-    def test_backend_crashes_are_terminal_infrastructure_failures_not_formal_outcomes(self):
+    def test_unrelated_backend_crashes_still_interrupt_the_audit(self):
         class BackendFailure(Verifier):
             def __call__(self, source, directory):
                 return {"outcome": "tool_error", "exit_code": 134, "mode": "unbounded",
                         "stderr": "Unhandled exception. System.OutOfMemoryException"}
         report = self.execute([self.translation], BackendFailure())
-        self.assertTrue(report["completed"], report)
-        self.assertEqual(report["properties"], [])
-        self.assertEqual(report["infrastructure_failures"][0]["kind"], "verifier")
+        self.assertFalse(report["completed"], report)
         self.assertFalse(report["verified"])
         self.assertFalse(report["findings"])
         self.assertIn("OutOfMemoryException", report["errors"][0])
@@ -539,7 +535,7 @@ class AnalysisTests(unittest.TestCase):
         progress = io.StringIO()
         with redirect_stdout(progress):
             report = asyncio.run(run(self.bundle, [self.claim, second], self.directory,
-                                     chat, refutation_limits(proof_rounds=0), ComponentVerifier()))
+                                     chat, Limits(proof_rounds=0), ComponentVerifier()))
         self.assertEqual([row["status"] for row in report["properties"]], [REFUTED, VERIFIED], report)
         self.assertEqual(len({row["id"] for row in report["properties"]}), 2)
         self.assertEqual(len(chat.prompts), 2)
@@ -612,7 +608,7 @@ class AnalysisTests(unittest.TestCase):
                     draft["original_ensures"] = goals
                     chat = Chat([draft])
                     report = asyncio.run(run(bundle, [claim], self.directory,
-                                             chat, refutation_limits(), Dafny(30)))
+                                             chat, Limits(), Dafny(30)))
                     self.assertEqual(len(report["properties"]), 1)
                     self.assertEqual(report["properties"][0]["status"], expected, report)
                     evidence = (report["verified"] if expected == VERIFIED else report["findings"])[0]
