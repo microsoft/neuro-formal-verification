@@ -14,7 +14,7 @@ from nfv_workflow.github import Abstain
 from nfv_workflow.source_context import (CONTEXT_BYTES, REQUEST_BYTES, Function,
                                          caller_first, check_request, diagnostics,
                                          function_catalog, functions, mask, root_levels, scoped_context, size)
-from test_general import Chat, FailingVerifier, SOURCES, fixture, refutation_limits
+from test_general import Chat, FailingVerifier, SOURCES, fixture
 
 
 class SourceContextTests(unittest.TestCase):
@@ -98,6 +98,43 @@ class SourceContextTests(unittest.TestCase):
                     self.assertEqual([("changed", 103, 103, 103, 105)],
                                      [(fn.name, fn.first, fn.declaration, fn.body, fn.last)
                                       for fn in definitions])
+
+    def test_cpp_continued_strings_preserve_function_boundaries_and_offsets(self):
+        # Shaped like Z3's src/test/qe_arith.cpp example6, which made NFV report unbalanced braces.
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=repr(newline)):
+                source = ('static char const* example6 = "(and (<= 0 (+ x z))\\\n'
+                          '     (>= y x) \\\n'
+                          '     (<= x 1.0))";\n'
+                          '\n'
+                          'static void test(int x) {\n'
+                          '    char const* s = "later { quote";\n'
+                          '}\n').replace("\n", newline)
+                clean = mask(source, "cpp")
+                self.assertEqual(len(source), len(clean))
+                self.assertEqual([i for i, c in enumerate(source) if c == "\n"],
+                                 [i for i, c in enumerate(clean) if c == "\n"])
+                self.assertNotIn("(>= y x)", clean)
+                self.assertEqual((1, 1), (clean.count("{"), clean.count("}")))
+                definitions = functions({"text": source, "line_start": 116}, "cpp")
+                self.assertEqual([("test", 120, 120, 120, 122)],
+                                 [(fn.name, fn.first, fn.declaration, fn.body, fn.last)
+                                  for fn in definitions])
+
+    def test_c_line_comment_continues_after_backslash_newline(self):
+        source = ('// a spliced comment \\\n'
+                  'still the comment " {\n'
+                  'int changed(int n) {\n'
+                  '    return n;\n'
+                  '}\n')
+        for language in ("c", "cpp"):
+            with self.subTest(language=language):
+                clean = mask(source, language)
+                self.assertNotIn("still", clean)
+                self.assertEqual((1, 1), (clean.count("{"), clean.count("}")))
+                self.assertEqual(["changed"], [fn.name for fn in functions({"text": source}, language)])
+        # Other languages do not splice lines, so their line comments end at the newline.
+        self.assertIn("int changed", mask("// path\\\nint changed", "java"))
 
     def test_rust_continued_attribute_in_repository_context(self):
         helper = ('#![allow(dead_code, reason = "first line \\\n'
@@ -291,7 +328,6 @@ class RequestIntegrationTests(unittest.TestCase):
             pass
 
     def execute(self, bundle, claim, chat, verifier, **kwargs):
-        kwargs.setdefault("limits", refutation_limits())
         return asyncio.run(run(bundle, [claim], self.directory, chat, verifier=verifier, **kwargs))
 
     def test_caller_property_runs_first_without_changing_its_entry_or_callee_claim(self):
@@ -348,14 +384,14 @@ class RequestIntegrationTests(unittest.TestCase):
                         "stdout": "x" * 150000, "stderr": ""}
 
         chat = Chat([translation, {"model": translation["model"]}])
-        report = self.execute(bundle, claim, chat, VerboseVerifier(), limits=refutation_limits(syntax_rounds=1))
+        report = self.execute(bundle, claim, chat, VerboseVerifier(), limits=Limits(syntax_rounds=1))
         self.assertIn("Type checking failed", report["failures"][0]["diagnostic"])
         syntax_payload = json.loads(chat.prompts[1])
 
         verifier = VerboseVerifier()
         verifier.resolve = FailingVerifier().resolve
         chat = Chat([translation, {"annotations": []}])
-        report = self.execute(bundle, claim, chat, verifier, limits=refutation_limits(proof_rounds=1))
+        report = self.execute(bundle, claim, chat, verifier, limits=Limits(proof_rounds=1))
         self.assertIn("Neither verification nor refutation succeeded", report["failures"][0]["diagnostic"])
         proof_payload = json.loads(chat.prompts[1])
 
