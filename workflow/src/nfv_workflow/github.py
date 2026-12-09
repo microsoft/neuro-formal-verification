@@ -54,14 +54,14 @@ class GitHub:
     def __init__(self, token=None):
         self.token = token if token is not None else os.environ.get("GH_TOKEN", "")
 
-    def request(self, path, data=None):
+    def request(self, path, data=None, *, method=None):
         url = "https://api.github.com/" + path.lstrip("/")
         body = None if data is None else json.dumps(data).encode()
         headers = {"Accept": "application/vnd.github+json",
                    "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "nfv-workflow"}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
-        req = urllib.request.Request(url, data=body, headers=headers)
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=60) as response:
                 return json.load(response)

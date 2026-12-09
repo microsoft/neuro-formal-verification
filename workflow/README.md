@@ -22,8 +22,9 @@ does not establish correctness.
 |---|---|---|---|
 | **AW-based review** | GitHub Actions, automatically on eligible PRs | One evidence-linked PR comment | [AW setup](#aw-based-review) |
 | **Docker-based review** | Your machine, on request from a coding agent | Local Markdown report and native evidence | [Docker skill setup](#docker-based-review) |
+| **Hosted opt-in review** | NFV-operated Actions, for consenting public repositories | PR comments and/or issues | [Signup and consent](#hosted-opt-in-review) |
 
-Both use the PR-review engine for intent/property extraction, model-validation,
+All three use the PR-review engine for intent/property extraction, model-validation,
 verification and witnessed refutation with Dafny or Lean. Docker review does
 not require AW, Actions workflows or an NFV installation in the target
 repository. It does not run the nightly benchmark unless `--benchmark` is
@@ -31,6 +32,66 @@ explicitly selected.
 
 For the shared engine and preparation/output paths, see the
 [workflow diagram](MAINTAINER.md#connected-nfv-workflows).
+
+## Hosted opt-in review
+
+This prototype service uses NFV-owned infrastructure, credentials and inference
+credits. Repository owners do not install AW or a GitHub App, supply secrets,
+or grant NFV collaborator access. They can install the AW reviewer independently
+later. Inference is billed directly to the **NFV host organization**, not the
+target repository or an individual's Copilot seat. Availability requires
+[operator activation](MAINTAINER.md#hosted-review-service).
+
+To sign up:
+
+1. Add `.github/nfv-consent.json` to your repository's default branch:
+
+   ```json
+   {
+     "repository": "owner/project",
+     "delivery": "pr-comment",
+     "if_merged": "issue"
+   }
+   ```
+
+2. Add a top-level comment containing only `owner/project` to the NFV
+   operators' pinned signup discussion. Replies are not signup entries.
+
+The discussion provides discovery, not authorization: anyone can nominate a
+repository, but nothing runs without valid consent on its current default
+branch. The `repository` must match its canonical GitHub name, preventing a fork
+from inheriting its parent's consent. These three fields are required; there is
+no `version` field. `delivery` accepts `pr-comment`, `issue` or `both`;
+`if_merged` accepts `issue` or `skip` and overrides delivery after merge.
+Closed-unmerged PRs are not published to. Issues contain the same generated
+report as PR comments; NFV never posts an approval or change-request review.
+Repository interaction restrictions and disabled issues can prevent delivery.
+
+NFV scans consenting repositories for non-draft, same-repository open PRs.
+Fork PRs, private repositories and archived repositories are excluded.
+It selects the oldest unattempted PR in each repository, cycling round-robin
+with a durable cursor between runs. It admits at most **10 attempts per UTC day**
+across the whole service, including failures and interruptions. Each PR has
+one automatic attempt, even after pushes or later consent changes. Publication
+is suppressed if the PR head changed after capture. Source remains immutable,
+inspection-only data; the engine supports Dafny and Lean without executing PR
+code, installing target dependencies or running target tests. Each PR's review
+worker is terminated after **60 minutes**, including extraction, verification,
+refutation, optional follow-ups and report generation.
+
+Removing the consent file stops PR scanning at the next check and blocks new
+analysis or publication once detected. Consent and delivery preferences are
+rechecked before analysis and each publication. A review already in flight
+may finish computing, but cannot publish after observed revocation. A
+check followed by a write is not atomic with GitHub: removal or merge in that
+small interval cannot recall a write already sent. Malformed or inaccessible
+consent pauses work with diagnostics. Existing comments/issues are not deleted.
+NFV retains registered repository identities and makes lightweight consent
+checks so restoring a valid file can resume service without another signup.
+Repository transfers require operator inspection and renewed enrollment.
+
+See [privacy and data handling](../PRIVACY) and the
+[daily/monthly cutoff plan](MAINTAINER.md#hosted-review-budget-and-daily-cutoff).
 
 ## AW-based review
 

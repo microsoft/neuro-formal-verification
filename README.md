@@ -61,10 +61,13 @@ not automatically to the source code.
 |---|---|
 | **AW-based:** automatic reviews in GitHub Actions, with an evidence-linked PR comment | [AW reviewer setup](workflow/README.md#aw-based-review) |
 | **Docker-based:** ask your coding agent to review a PR locally, without AW or Actions; retrieve a local Markdown report | [Docker skill setup and PR review](workflow/README.md#docker-based-review) |
+| **Hosted opt-in:** nominate a public repository and authorize centrally operated reviews with a consent file; no AW installation or owner secrets | [Hosted review signup](workflow/README.md#hosted-opt-in-review) |
 
-Both use the same reviewer engine for intent/property extraction, verification
+All three use the same reviewer engine for intent/property extraction, verification
 and witnessed refutation. Docker review does not install a workflow in the
 target repository or publish results automatically.
+The hosted service is separately enabled by NFV operators and uses NFV-owned
+credentials and inference credits.
 
 ## Verification backends
 

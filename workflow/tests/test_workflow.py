@@ -1215,6 +1215,26 @@ class TemplateTests(unittest.TestCase):
     def lock(self):
         return (self.template / "nfv-pr-review.lock.yml").read_text(encoding="utf-8")
 
+    def test_hosted_service_is_opt_in_serialized_and_never_triggered_by_target_code(self):
+        source = (self.template / "nfv-hosted.yml").read_text(encoding="utf-8")
+        triggers = source.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^  (\w+):$", triggers), ["schedule", "workflow_dispatch"])
+        self.assertIn("vars.NFV_HOSTED_ENABLED == 'true'", source)
+        self.assertIn("github.event.repository.default_branch", source)
+        self.assertIn("cancel-in-progress: false", source)
+        self.assertIn("persist-credentials: false", source)
+        self.assertIn('ref: ${{ github.sha }}', source)
+        self.assertIn("NFV_HOSTED_STATE_TOKEN: ${{ secrets.GITHUB_TOKEN }}", source)
+        self.assertIn("NFV_HOSTED_GITHUB_TOKEN: ${{ secrets.NFV_HOSTED_GITHUB_TOKEN }}", source)
+        self.assertIn("NFV_HOSTED_INFERENCE_TOKEN: ${{ github.token }}", source)
+        self.assertIn("NFV_HOSTED_BILLING: organization", source)
+        self.assertIn("NFV_HOSTED_OWNER_TYPE: ${{ github.event.repository.owner.type }}", source)
+        self.assertIn("copilot-requests: write", source)
+        self.assertNotIn("secrets.COPILOT_GITHUB_TOKEN", source)
+        self.assertNotIn("continue-on-error", source)
+        self.assertIn("--max-attempts 5", source)
+        self.assertIn("include-hidden-files: true", source)
+
     def test_budget_capture_supports_legacy_runtime_api(self):
         from dataclasses import asdict
         compiled = next(line.strip()[5:] for line in self.lock().splitlines()

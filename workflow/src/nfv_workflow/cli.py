@@ -81,10 +81,12 @@ async def propose(bundle, model, intent_only=False, output=None):
 
 def inference_chat(model, stage):
     from .chat import WorkflowChat
+    from .inference_policy import hosted_organization_token
     if not model:
         raise Abstain(f"{stage.capitalize()} requires an explicitly configured model")
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        if not os.environ.get("COPILOT_GITHUB_TOKEN") and os.environ.get("GITHUB_AW") != "true":
+        if (not hosted_organization_token() and not os.environ.get("COPILOT_GITHUB_TOKEN")
+                and os.environ.get("GITHUB_AW") != "true"):
             raise Abstain(f"Actions {stage} inference requires a dedicated COPILOT_GITHUB_TOKEN")
         os.environ.pop("GH_TOKEN", None)
         os.environ.pop("GITHUB_TOKEN", None)
