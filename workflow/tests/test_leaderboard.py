@@ -92,6 +92,49 @@ class LeaderboardTests(unittest.TestCase):
         self.assertEqual(data["leaderboard"][0]["labels"],
                          {"verified": 100, "refuted": 80, "abstain": 26, "infrastructure_failure": 0})
 
+    def test_roofline_results_are_separate_and_link_original_run_and_statistics(self):
+        baseline = self.record(model="claude-opus-5.5")
+        roofline = self.record(124, "claude-opus-5.5", correct=95)
+        roofline[0]["run"].update(
+            backend="lean", evidence_protocol=benchmark.LEAN_EVIDENCE_PROTOCOL, profile="roofline",
+            limits=dict(leaderboard.ROOFLINE_REVIEW_BUDGETS),
+            inference=dict(leaderboard.ROOFLINE_INFERENCE))
+        records = [baseline, roofline]
+        data = self.data(records)
+        self.assertEqual([row["run"]["run_id"] for row in data["leaderboard"]], ["123"])
+        self.assertEqual([row["run"]["run_id"] for row in data["roofline_leaderboard"]], ["124"])
+        self.assertEqual(data["extended_leaderboard"], [])
+        html = leaderboard.render_site(data)
+        self.assertIn('id="roofline-lean"', html)
+        self.assertIn("64,000 output tokens", html)
+        self.assertIn(roofline[1], html)
+        self.assertIn(f"https://github.com/{REPO}/actions/runs/124", html)
+        with patch.object(benchmark, "archived_statistics", return_value=([], {}, records, set(), [])):
+            leaderboard.build_site(None, REPO, self.dataset, self.directory / "with-roofline")
+        with patch.object(benchmark, "archived_statistics", return_value=([], {}, [baseline], set(), [])):
+            leaderboard.build_site(None, REPO, self.dataset, self.directory / "baseline")
+        self.assertEqual((self.directory / "with-roofline/benchmark.svg").read_bytes(),
+                         (self.directory / "baseline/benchmark.svg").read_bytes())
+
+    def test_roofline_rejects_partial_or_mismatched_budget_and_inference_records(self):
+        original, url = self.record(model="claude-opus-5.5")
+        original["run"].update(
+            backend="lean", evidence_protocol=benchmark.LEAN_EVIDENCE_PROTOCOL, profile="roofline",
+            limits=dict(leaderboard.ROOFLINE_REVIEW_BUDGETS),
+            inference=dict(leaderboard.ROOFLINE_INFERENCE))
+        for mutate in (
+            lambda s: s.update(completed=False, errors=["Interrupted"]),
+            lambda s: s["run"]["limits"].update(proof_rounds=29),
+            lambda s: s["run"]["limits"].update(minimize_assumptions=True),
+            lambda s: s["run"]["inference"].update(requested_max_output_tokens=128000),
+            lambda s: s["run"]["inference"].update(reasoning_effort="max"),
+            lambda s: s["run"].pop("inference"),
+        ):
+            with self.subTest(mutation=mutate):
+                summary = copy.deepcopy(original)
+                mutate(summary)
+                self.assertEqual(self.data([(summary, url)])["roofline_leaderboard"], [])
+
     def test_settled_infrastructure_failures_are_visible_and_keep_the_full_denominator(self):
         summary, url = self.record()
         for cells in summary["matrix"].values():
