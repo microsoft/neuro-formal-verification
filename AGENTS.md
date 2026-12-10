@@ -197,6 +197,17 @@ with `gpt-5.6-sol` and 206 entries each.
   [release selection](workflow/ONBOARDING.md#select-a-release); resolve the exact
   tag once to a full commit SHA, show version/SHA and pass that SHA explicitly
   to older installers. Never silently substitute a development/default-branch tip.
+- After every published stable NFV release, create a separate `dev`-targeted
+  self-review pin-advancement PR (or update an existing matching PR), following
+  [the maintainer handoff](workflow/MAINTAINER.md#advance-self-review-after-each-stable-release).
+  Check releases, the live `NFV_RELEASE_SHA` and open PRs first; record the
+  resolved stable tag/SHA and exact post-merge set/read-back commands for
+  `microsoft/neuro-formal-verification`. Keep feature work and client upgrades
+  independent. Merging documentation does not update repository variables;
+  preparation does not authorize live changes, activation or inference.
+  Preserve model/backend/billing settings and budgets. If no qualifying stable
+  release exists, report that prerequisite; never pin a branch tip or publish
+  a release merely to unblock the PR.
 - Client bootstrap: never run NFV against its own initial installation PR or
   require an NFV check for it. Keep that PR draft until both source/compiled
   inference gates are verified and `NFV_RELEASE_SHA` is confirmed unset; leave

@@ -58,6 +58,31 @@ it separately under `extended_leaderboard` and records `extended_review_budgets`
 This is not an import of the historical core-runner experiment or a guarantee of
 equivalent modeling, proof search or cost.
 
+### One-off roofline result
+
+The supplementary **Lean / Opus 5.5 roofline** section records the
+[206-entry AW experiment](https://github.com/microsoft/neuro-formal-verification/actions/runs/48293387771)
+and its [complete statistics and evidence](https://github.com/microsoft/neuro-formal-verification/discussions/111#discussioncomment-20266652).
+Its fixed profile uses 20 draft repairs, 30 verification repairs, 30 refutation
+repairs across five witnesses, 600-second verifier calls, 3,600-second model calls
+and 18,000 seconds per entry, without assumption minimization. It requests medium
+reasoning effort and 64,000 output tokens including reasoning; provider acceptance
+does not establish that these requests are fully honored.
+
+| Model / backend | F1 | Accuracy | Precision | Coverage | Infra failures |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| claude-opus-5.5 / Lean | 83.29% | 76.21% | 91.81% | 83.01% | 6 |
+
+All 206 entries settled; the six infrastructure outcomes remain in the full
+denominator. Total cost is unavailable because the usage ledgers are incomplete.
+Native model, domain and witness checks are unchanged. Only completed full runs
+matching this exact profile enter `roofline_leaderboard` in the download. They
+cannot displace default or extended results or the README card. This is an
+experimental operating point, not a demonstrated upper bound or a monetary cap;
+no nightly parameters change.
+
+## Scoring and operations
+
 Ranking uses **F1**, then decisive coverage and recency. For this benchmark,
 **recall = agreement** with inherited labels over all 206 entries and
 **precision = decisive accuracy** (agreement among non-abstentions).

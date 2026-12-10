@@ -1127,6 +1127,26 @@ class AdmissionTests(ScratchTest):
         self.assertIn("<!-- nfv-pr-attempt:owner/project:7:42 -->", self.writes[0]["body"])
         self.assertIn("a" * 40, self.writes[0]["body"])
 
+    def test_start_notice_is_two_compact_lines_with_snapshot_and_retry_links(self):
+        self.assertTrue(admission.admit(self.event, self.api, "42"))
+        body = self.writes[0]["body"]
+        marker_line, snapshot, policy = body.split("\n\n", 1)[0].splitlines()
+        self.assertEqual(marker_line, "<!-- nfv-pr-attempt:owner/project:7:42 -->")
+        self.assertIn("[head `aaaaaaa`](https://github.com/owner/project/commit/" + "a" * 40 + ")", snapshot)
+        self.assertIn("[base `bbbbbbb`](https://github.com/owner/project/commit/" + "b" * 40 + ")", snapshot)
+        self.assertIn("[Run and diagnostics](https://github.com/owner/project/actions/runs/42)", snapshot)
+        self.assertIn("Keep this deduplication record", policy)
+        self.assertIn("one automatic review attempt, including failures", policy)
+        self.assertIn("<details><summary>Review behavior and retries</summary>", body)
+        self.assertIn("updated, closed or merged", body)
+        self.assertIn("including when there are no NFV refutations", body)
+        self.assertIn("Operational failures remain visible in the linked run", body)
+        self.assertIn("Later pushes or draft-to-ready transitions do not start another review", body)
+        self.assertIn("rerun the original workflow to retry a failed attempt", body)
+        self.assertTrue(body.endswith("</details>"))
+        visible = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", snapshot) + " " + policy
+        self.assertLessEqual(len(visible), 240)
+
     def test_explicit_rerun_reuses_reservation_without_another_start_comment(self):
         self.assertTrue(admission.admit(self.event, self.api, "42"))
         self.assertTrue(admission.admit(self.event, self.api, "42", 2))
@@ -2053,6 +2073,22 @@ class AuditTests(ScratchTest):
         self.assertIn("Quoted claim: never negative", body)
         self.assertIn("```dafny\nensures result >= 0\n```", body)
         self.assertIn("p1: Abstain: no witness", body)
+
+    def test_pr_comment_is_collapsed_under_its_headline(self):
+        data = bundle()
+        report = {"identity": data["identity"], "findings": [], "errors": [],
+                  "abstentions": [{"id": "p1", "reason": "</details></summary> escape"}],
+                  "properties": [{"property": "Keep </details> input\non one line",
+                                  "status": "abstained", "quote": "claim"}]}
+        body = comment(report, data, "https://github.com/owner/project/actions/runs/1", 1)
+        visible = body.split("<details><summary>Full report:", 1)[0]
+        self.assertTrue(visible.startswith(marker(data["identity"])))
+        self.assertIn("# NFV: no refutations in PR #7", visible)
+        self.assertIn("| Property | Outcome | Description |\n| --- | --- | --- |", visible)
+        self.assertIn("| P1 | abstained | Keep &lt;/details&gt; input on one line |", visible)
+        self.assertIn("translated models under their stated assumptions", visible)
+        self.assertTrue(body.endswith("</details>\n\n<!-- gh-aw-workflow-id: nfv-pr-review -->"))
+        self.assertEqual(body.count("</details>"), 2)
 
     def test_awf_provider_targets_the_api_proxy(self):
         with patch.dict(os.environ, {}, clear=True):

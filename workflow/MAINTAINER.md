@@ -21,19 +21,47 @@ The self-review configuration is `NFV_MODEL=gpt-5.6-sol` and
 model; permission declarations alone do not prove policy or model access.
 Inference uses the job-scoped Actions token, without PAT fallback.
 
-Keep the reviewer disabled while merging its configuration PR. After merge and
-approval to activate, verify the merged source and compiled billing permissions,
-then set and read back the approved runtime release before enabling. The
-selected stable runtime is v0.1.5:
+The reviewed self-review runtime target is published stable
+[`v0.1.7`](https://github.com/microsoft/neuro-formal-verification/releases/tag/v0.1.7),
+resolved from its tag to `5914718394fcfda75615298f1541382eb623f8e1`. It contains
+the collapsed PR comment UX from PR 147. This is the reviewed target, not a
+claim about the live repository variable: merging this document does not update
+`NFV_RELEASE_SHA`.
+
+Preparing the pin-advancement PR does not authorize live configuration changes.
+For an approved activation, pause new reviews before merging the configuration
+PR and wait for queued/in-progress reviewer and source-context runs to finish:
 
 ```text
-gh variable set NFV_MODEL --repo microsoft/neuro-formal-verification --body gpt-5.6-sol
+gh workflow disable nfv-pr-review.lock.yml --repo microsoft/neuro-formal-verification
+```
+
+After merge and approval to activate, inspect both workflow sources and their
+compiled locks on `dev`, including organization billing in all three
+`copilot-requests` scopes, release-variable checkouts and inference gates.
+Verify the published stable tag still resolves to the reviewed SHA above.
+Preserve the model, backend, billing mode, secrets, budgets and other variables;
+read back the current settings rather than resetting them:
+
+```text
 gh variable get NFV_MODEL --repo microsoft/neuro-formal-verification
-gh variable set NFV_BACKEND --repo microsoft/neuro-formal-verification --body dafny
 gh variable get NFV_BACKEND --repo microsoft/neuro-formal-verification
-gh variable set NFV_RELEASE_SHA --repo microsoft/neuro-formal-verification --body ea8bcabad0a96102a448269c6f76ee0b90fe6bcf
+gh variable list --repo microsoft/neuro-formal-verification
+gh variable set NFV_RELEASE_SHA --repo microsoft/neuro-formal-verification --body 5914718394fcfda75615298f1541382eb623f8e1
 gh variable get NFV_RELEASE_SHA --repo microsoft/neuro-formal-verification
 ```
+
+Require the runtime read-back to equal
+`5914718394fcfda75615298f1541382eb623f8e1` before enabling:
+
+```text
+gh workflow enable nfv-pr-review.lock.yml --repo microsoft/neuro-formal-verification
+gh api repos/microsoft/neuro-formal-verification/actions/workflows/nfv-pr-review.lock.yml --jq .state
+gh api repos/microsoft/neuro-formal-verification/actions/workflows/nfv-source-context.lock.yml --jq .state
+```
+
+Verify both states are `active`. If snapshot, release, settings or read-back
+checks fail, leave the reviewer disabled and report the blocker.
 
 These are maintainer-owned workflow sources, not a client package installation;
 the generic installer's package-pin activation checks do not apply. Do not
@@ -146,6 +174,26 @@ gh workflow run release.yml --repo microsoft/neuro-formal-verification --ref dev
 Replace `patch` with `minor` or `major` as needed. The run summary links the
 published release and records its full source SHA. This workflow does not run
 inference.
+
+### Advance self-review after each stable release
+
+After every published stable NFV release, create a separate PR targeting `dev`
+to advance this repository's reviewed self-review runtime target and its literal
+activation commands in [Self-review configuration](#self-review-configuration).
+Check published releases, the live `NFV_RELEASE_SHA` and open pin-advancement PRs
+first; update an existing matching PR rather than duplicating it. Follow
+[release selection](ONBOARDING.md#select-a-release) and resolve the exact stable
+tag to a full commit SHA. Record the version, SHA and relevant included changes
+in the PR, along with the observed live pin and post-merge activation handoff.
+Never substitute a branch tip or publish another release to satisfy this step.
+
+Keep the PR independent of feature work and client upgrades. Preparing or
+merging it does not change repository variables or authorize activation,
+inference or a pilot. Carry forward the self-review activation checks above;
+do not reinstall the client package, change other settings or dispatch a review.
+If the required changes have no qualifying published stable release, report the
+precise release prerequisite and keep the target blocked rather than inventing
+a pin. Release publication itself does not advance the live runtime.
 
 ## Publish a container
 

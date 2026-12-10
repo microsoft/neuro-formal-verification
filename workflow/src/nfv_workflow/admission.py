@@ -47,16 +47,20 @@ def admit(event, api, run_id, run_attempt=1):
         return run_attempt > 1 and set(previous) == {str(run_id)}
     body = (
         f"{prefix}{run_id} -->\n"
-        f"An advisory NFV formal PR audit has started for head `{ident['head_sha']}` "
-        f"against base `{ident['base_sha']}`.\n\n"
-        f"[Run and diagnostics](https://github.com/{repo}/actions/runs/{run_id}). "
-        "It analyzes this saved snapshot even if the PR is updated, closed or merged. "
+        f"Advisory NFV review started for [head `{ident['head_sha'][:7]}`]"
+        f"(https://github.com/{repo}/commit/{ident['head_sha']}) against "
+        f"[base `{ident['base_sha'][:7]}`](https://github.com/{repo}/commit/{ident['base_sha']}). "
+        f"[Run and diagnostics](https://github.com/{repo}/actions/runs/{run_id}).\n"
+        "Keep this deduplication record: it reserves the PR's one automatic review attempt, "
+        "including failures.\n\n"
+        "<details><summary>Review behavior and retries</summary>\n\n"
+        "The review analyzes this saved snapshot even if the PR is updated, closed or merged. "
         "A completed analysis posts a separate evidence-linked report, including when "
-        "there are no NFV refutations. Operational failures remain visible in the run.\n\n"
-        "This comment records the PR's automatic attempt, including failures. "
-        "Later pushes or draft-to-ready transitions do not start another audit. "
-        "A maintainer can explicitly rerun this workflow to retry a failed attempt. "
-        "Keep this record to prevent duplicate automatic audits."
+        "there are no NFV refutations. Operational failures remain visible in the linked run.\n\n"
+        "Later pushes or draft-to-ready transitions do not start another review. "
+        "A maintainer can explicitly rerun the original workflow to retry a failed attempt. "
+        "Keep this comment to prevent duplicate automatic reviews.\n\n"
+        "</details>"
     )
     result = api.request(f"repos/{repo}/issues/{number}/comments", {"body": body})
     if type(result.get("id")) is not int:
