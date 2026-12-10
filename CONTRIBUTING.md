@@ -93,7 +93,7 @@ see [SUPPORT.md](SUPPORT.md) for the project's support expectations.
 ## Before publishing a release
 
 Maintainers must obtain naming clearance, authoring-team permission for included
-code or data from other Microsoft teams, and applicable legal/IP, privacy and
+code or data from other Microsoft teams, and applicable privacy and
 announcement approvals before publication. Keep approval records in the approved
 review system, not in this public repository.
 
