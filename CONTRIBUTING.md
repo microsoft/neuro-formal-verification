@@ -108,3 +108,9 @@ CI-validated `dev` snapshot through the
 [manual release workflow](workflow/MAINTAINER.md#publish-a-release).
 Preserve intermediate commits with merge commits, never squash merges.
 Documentation, license notices and passing CI are not release approval.
+
+After each published stable release, create a separate self-review
+pin-advancement PR targeting `dev`, following the
+[maintainer handoff](workflow/MAINTAINER.md#advance-self-review-after-each-stable-release).
+Release publication and merging that PR do not change the live runtime variable;
+activation requires the approved post-merge checks and explicit variable update.
