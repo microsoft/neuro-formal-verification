@@ -346,6 +346,14 @@ Optional shorter-property/candidate-fix searches remain Dafny-only.
 `evaluate` collects fresh source and checks an AW submission; `check` is the
 offline, restricted scalar path. Use each command's `--help` for arguments.
 
+`--no-repair-model-validation` retains failed source/metadata validation and
+continues experimental proof/refutation search without requesting validation
+repairs. Integrity and Dafny checks remain mandatory; invalid experiments cannot
+be accepted as NFV proofs/refutations. Syntax/type and proof-repair budgets are
+unchanged. The
+sandbox reviewer command also accepts it; otherwise that command uses
+`NFV_REPAIR_MODEL_VALIDATION` (default `true`).
+
 To refresh an accepted report's source presentation without rerunning proofs
 or publishing, use this **billable** command:
 

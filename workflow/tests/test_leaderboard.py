@@ -76,6 +76,18 @@ class LeaderboardTests(unittest.TestCase):
     def data(self, records):
         return leaderboard.leaderboard_data(records, REPO, self.dataset_hash)
 
+    def test_validation_repair_default_keeps_legacy_budget_eligibility(self):
+        record = self.record()
+        original = copy.deepcopy(record)
+        self.assertEqual(len(self.data([record])["leaderboard"]), 1)
+        self.assertEqual(record, original)
+        for value in (True, False, "true", 1):
+            with self.subTest(value=value):
+                summary, url = copy.deepcopy(original)
+                summary["run"]["limits"]["repair_model_validation"] = value
+                self.assertEqual(len(self.data([(summary, url)])["leaderboard"]),
+                                 1 if value is True else 0)
+
     def test_best_f1_per_configuration_only_without_history(self):
         records = [self.record(correct=90),
                    self.record(124, day=14, correct=70),

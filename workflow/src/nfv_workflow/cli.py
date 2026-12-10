@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from dataclasses import replace
 import json
 import os
 import re
@@ -148,6 +149,12 @@ def followup_arguments(parser):
                         help="Check candidate repairs against the complete property (default: true)")
 
 
+def repair_arguments(parser):
+    parser.add_argument("--repair-model-validation", action=argparse.BooleanOptionalAction, default=None,
+                        help="Repair draft model-validation failures; disabling continues experimental search "
+                             "without accepting invalid results (default: true)")
+
+
 def followup_options(args):
     from .followups import Options
     if args.simplify_refutations is None and args.check_fixes is None:
@@ -224,6 +231,11 @@ def review_limits(env=None):
             if not raw.isdigit():
                 raise Abstain(f"{variable} must be a non-negative integer")
             values[field] = int(raw)
+    raw = (env.get("NFV_REPAIR_MODEL_VALIDATION") or "").strip().lower()
+    if raw:
+        if raw not in ("true", "false"):
+            raise Abstain("NFV_REPAIR_MODEL_VALIDATION must be true or false")
+        values["repair_model_validation"] = raw == "true"
     try:
         return Limits(**values)
     except ValueError as exc:
@@ -235,7 +247,8 @@ audit_limits = review_limits
 
 def command_limits(args):
     from dataclasses import replace
-    fields = ("syntax_rounds", "proof_rounds", "proof_rounds_verif", "num_refut", "verifier_timeout")
+    fields = ("syntax_rounds", "proof_rounds", "proof_rounds_verif", "num_refut",
+              "verifier_timeout", "repair_model_validation")
     return replace(review_limits(), **{field: getattr(args, field) for field in fields
                                      if getattr(args, field) is not None})
 
@@ -355,6 +368,7 @@ def main(argv=None):
     p.add_argument("--proof-rounds-verif", type=int, default=None)
     p.add_argument("--num-refut", type=int, default=None)
     p.add_argument("--verifier-timeout", type=int, default=None)
+    repair_arguments(p)
     followup_arguments(p)
     p = commands.add_parser("check", help="Offline strict scalar-path checking; no inference or publication")
     p.add_argument("--bundle", required=True)
@@ -372,10 +386,12 @@ def main(argv=None):
     p.add_argument("--proof-rounds-verif", type=int, default=None)
     p.add_argument("--num-refut", type=int, default=None)
     p.add_argument("--verifier-timeout", type=int, default=None)
+    repair_arguments(p)
     followup_arguments(p)
     p = commands.add_parser("audit", help="Agent-sandbox run on the trusted bundle; writes a PR review")
     p.add_argument("--backend", choices=("dafny", "lean"), default=None)
     p.add_argument("--proposals", required=True)
+    repair_arguments(p)
     followup_arguments(p)
     p = commands.add_parser("present", help="Agent reverse-mapping of accepted evidence; no proof rerun or publication")
     p.add_argument("--bundle", required=True)
@@ -475,7 +491,10 @@ def main(argv=None):
             if report["errors"]:
                 return 1
         elif args.command == "audit":
-            summary = audit(args.proposals, audit_limits(), followup_options(args), backend=args.backend)
+            limits = audit_limits()
+            if args.repair_model_validation is not None:
+                limits = replace(limits, repair_model_validation=args.repair_model_validation)
+            summary = audit(args.proposals, limits, followup_options(args), backend=args.backend)
             print(json.dumps(summary))
             if summary["errors"]:
                 return 1

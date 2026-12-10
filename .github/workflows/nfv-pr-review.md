@@ -219,6 +219,7 @@ steps:
       NFV_REVIEW_MODE: ${{ vars.NFV_REVIEW_MODE || 'auto' }}
       NFV_REVIEW_BUDGETS: ${{ vars.NFV_REVIEW_BUDGETS }}
       NFV_SYNTAX_ROUNDS: ${{ vars.NFV_SYNTAX_ROUNDS }}
+      NFV_REPAIR_MODEL_VALIDATION: ${{ vars.NFV_REPAIR_MODEL_VALIDATION }}
       NFV_PROOF_ROUNDS: ${{ vars.NFV_PROOF_ROUNDS }}
       NFV_PROOF_ROUNDS_VERIF: ${{ vars.NFV_PROOF_ROUNDS_VERIF }}
       NFV_NUM_REFUT: ${{ vars.NFV_NUM_REFUT }}
@@ -280,6 +281,7 @@ steps:
         echo "NFV_REVIEW_BUDGETS=$NFV_REVIEW_BUDGETS"
         # Optional repair/time budget; empty values keep the reviewer defaults.
         echo "NFV_SYNTAX_ROUNDS=$NFV_SYNTAX_ROUNDS"
+        echo "NFV_REPAIR_MODEL_VALIDATION=$NFV_REPAIR_MODEL_VALIDATION"
         echo "NFV_PROOF_ROUNDS=$NFV_PROOF_ROUNDS"
         echo "NFV_PROOF_ROUNDS_VERIF=$NFV_PROOF_ROUNDS_VERIF"
         echo "NFV_NUM_REFUT=$NFV_NUM_REFUT"

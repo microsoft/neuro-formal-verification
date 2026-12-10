@@ -2131,6 +2131,22 @@ class AuditTests(ScratchTest):
             with self.assertRaises(Abstain):
                 audit_limits(bad)
 
+    def test_validation_repair_policy_comes_from_trusted_environment(self):
+        for raw, enabled in (("", True), (" ", True), ("true", True), ("false", False),
+                             (" FALSE ", False)):
+            with self.subTest(raw=raw):
+                self.assertIs(audit_limits({"NFV_REPAIR_MODEL_VALIDATION": raw}).repair_model_validation, enabled)
+        with self.assertRaises(Abstain):
+            audit_limits({"NFV_REPAIR_MODEL_VALIDATION": "disabled"})
+
+    def test_validation_repair_cli_overrides_environment(self):
+        fields = ("syntax_rounds", "proof_rounds", "proof_rounds_verif", "num_refut", "verifier_timeout")
+        for value in (None, True, False):
+            with self.subTest(value=value), patch.dict(os.environ, {"NFV_REPAIR_MODEL_VALIDATION": "false"}):
+                args = SimpleNamespace(**dict.fromkeys(fields), repair_model_validation=value)
+                self.assertIs(cli.command_limits(args).repair_model_validation,
+                              False if value is None else value)
+
     def test_workflow_exports_budget_variables(self):
         text = (Path(__file__).parents[2] / ".github" / "workflows" / "nfv-pr-review.md").read_text(encoding="utf-8")
         for name in ("NFV_SYNTAX_ROUNDS", "NFV_PROOF_ROUNDS", "NFV_PROOF_ROUNDS_VERIF",

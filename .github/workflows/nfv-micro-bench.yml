@@ -31,6 +31,11 @@ on:
         description: Per-run NFV_REVIEW_BUDGETS JSON (empty preserves repository configuration)
         type: string
         default: ""
+      repair_model_validation:
+        description: Repair draft model-validation failures (repository preserves configuration)
+        type: choice
+        options: ["repository", "true", "false"]
+        default: "repository"
       resume_run_id:
         description: Continue unfinished entries from this completed benchmark Actions run
         type: string
@@ -126,6 +131,7 @@ jobs:
           NFV_BENCH_BACKEND: ${{ steps.source.outputs.backend }}
           NFV_REVIEW_BUDGETS: ${{ github.event_name == 'workflow_dispatch' && inputs.review_budgets || vars.NFV_REVIEW_BUDGETS }}
           NFV_SYNTAX_ROUNDS: ${{ vars.NFV_SYNTAX_ROUNDS }}
+          NFV_REPAIR_MODEL_VALIDATION: ${{ github.event_name == 'workflow_dispatch' && inputs.repair_model_validation != 'repository' && inputs.repair_model_validation || vars.NFV_REPAIR_MODEL_VALIDATION }}
           NFV_PROOF_ROUNDS: ${{ vars.NFV_PROOF_ROUNDS }}
           NFV_PROOF_ROUNDS_VERIF: ${{ vars.NFV_PROOF_ROUNDS_VERIF }}
           NFV_NUM_REFUT: ${{ vars.NFV_NUM_REFUT }}

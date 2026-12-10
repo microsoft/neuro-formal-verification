@@ -18,6 +18,7 @@ checks and the [reviewer guide](README.md) for results and limitations.
 | `NFV_REVIEW_MODE` | `auto` (default), `patch` or `general`; controls property extraction, not proof acceptance |
 | `NFV_REVIEW_BUDGETS` | Optional central JSON object of budget fields, shared by every reviewer backend and the nightly runner; overrides corresponding individual variables |
 | `NFV_SYNTAX_ROUNDS` | 6 repairs, maximum 20 |
+| `NFV_REPAIR_MODEL_VALIDATION` | `true`; set `false` for Dafny experimental search without source/metadata validation repairs. Invalid models never become accepted NFV proofs/refutations; separately checked benchmark predictions remain experimental |
 | `NFV_PROOF_ROUNDS_VERIF` | 5 positive-proof repairs (Dafny annotations or Lean tactics), range 0..30 |
 | `NFV_PROOF_ROUNDS` | 10 total refutation-proof repairs across witness candidates, range 0..30 |
 | `NFV_NUM_REFUT` | Up to 5 distinct witness candidates, range 1..30 |
