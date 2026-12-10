@@ -133,7 +133,7 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(self.execute(extract=failure, main=True), 1)
         summary = json.loads((self.output / "summary.json").read_text())
         self.assertFalse(summary["analysis_completed"])
-        self.assertFalse(summary["completed"])
+        self.assertTrue(summary["completed"])
         self.assertIsNone(summary["counts"])
         self.assertEqual(summary["status"], "infrastructure_failure")
         self.assertNotIn("private diagnostic", json.dumps(summary))
@@ -166,7 +166,7 @@ class SandboxTests(unittest.TestCase):
                 self.assertEqual(self.execute(**options, main=True), 1)
                 status = json.loads((self.output / "review-status.json").read_text())
                 self.assertEqual(status["status"], "infrastructure_failure")
-                self.assertFalse(status["completed"])
+                self.assertTrue(status["completed"])
                 self.assertEqual(status["stage"], stage)
                 self.assertEqual(status["identity"], self.bundle["identity"])
                 self.assertEqual(status["analysis_completed"], analysis_completed)
@@ -242,6 +242,31 @@ class SandboxTests(unittest.TestCase):
                 self.assertEqual(self.calls, [] if invalid else ["noop"])
                 shutil.rmtree(self.output)
                 self.calls.clear()
+
+    def test_comment_only_skip_has_no_analysis_report_or_property_outcomes(self):
+        async def skipped(*args, output, **kwargs):
+            self.calls.append("extract")
+            save(output / "extraction.json", {"completed": False, "status": "skipped",
+                                              "diagnostic": "Only comments changed"})
+            return []
+        def noop(command, **kwargs):
+            self.calls.append("noop")
+            self.assertEqual(command, ["safeoutputs", "noop", "."])
+            self.assertEqual(json.loads(kwargs["input"]), {"message": "NFV skipped: Only comments changed"})
+            return SimpleNamespace(returncode=0, stdout="queued", stderr="")
+        self.environment.update(self.summary_environment())
+        self.assertEqual(self.execute(extract=skipped, submit=noop, main=True), 0)
+        status = json.loads((self.output / "review-status.json").read_text())
+        self.assertEqual((status["status"], status["publication"]), ("skipped", "not_needed"))
+        self.assertFalse(status["completed"])
+        self.assertFalse(status["analysis_completed"])
+        self.assertNotIn("outcomes", status)
+        self.assertEqual(self.calls, ["extract", "noop"])
+        for name in ("proposals.json", "report.json", "comment.md"):
+            self.assertFalse((self.output / name).exists())
+        summary = json.loads((self.output / "summary.json").read_text())
+        self.assertEqual(summary["status"], "skipped")
+        self.assertIsNone(summary["counts"])
 
     def test_retry_cannot_overwrite_the_first_attempt_status_or_resubmit(self):
         self.assertEqual(self.execute(main=True), 0)
@@ -333,7 +358,6 @@ class SandboxTests(unittest.TestCase):
         self.assertIn("NFV sandbox audit failed: Provider HTTP 403", stderr.getvalue())
         self.assertIn("NFV sandbox audit failed: SDK transport unavailable", stderr.getvalue())
 
-    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
     def test_sdk_shim_strips_platform_auth_preserving_sidecar_token_output_and_exit_status(self):
         package = self.directory / "nfv_workflow"
         package.mkdir()
@@ -342,11 +366,12 @@ class SandboxTests(unittest.TestCase):
             "import os\n"
             "assert not any(os.environ.get(key) for key in "
             "('COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'))\n"
+            "assert 'PYTHONPATH' not in os.environ\n"
             "assert os.environ['COPILOT_CONNECTION_TOKEN'] == 'per-run-test-token'\n"
             "print('driver reached Python', flush=True)\nraise SystemExit(7)\n")
-        script = Path(__file__).parents[1] / "sandbox_driver.cjs"
+        script = Path(__file__).parents[1] / "sandbox_driver.py"
         result = subprocess.run(
-            ["node", str(script)], capture_output=True, text=True, timeout=15,
+            [sys.executable, str(script)], capture_output=True, text=True, timeout=15,
             env={**os.environ, "NFV_PYTHON": sys.executable, "PYTHONPATH": str(self.directory.resolve()),
                  "COPILOT_GITHUB_TOKEN": "test-platform-auth", "GH_TOKEN": "test-platform-auth",
                  "GITHUB_TOKEN": "test-platform-auth", "COPILOT_CONNECTION_TOKEN": "per-run-test-token"},

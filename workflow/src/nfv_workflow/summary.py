@@ -37,7 +37,7 @@ def review_summary(status, environment):
                 or sum(counts.values()) > 10):
             return None
         counts = {name: counts[name] for name in OUTCOMES}
-    if status.get("status") not in ("completed", "infrastructure_failure", "superseded"):
+    if status.get("status") not in ("completed", "infrastructure_failure", "superseded", "skipped"):
         return None
     if status.get("publication") not in ("submitted", "unconfirmed", "not_attempted", "not_needed"):
         return None

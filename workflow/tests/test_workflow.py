@@ -28,7 +28,7 @@ from nfv_workflow import cli
 from nfv_workflow import admission
 from nfv_workflow.cli import audit, audit_limits, awf_provider, submission, write_sources
 from nfv_workflow.github import (Abstain, GitHub, Superseded, added_lines, change_blocks, collect, identity,
-                                 reanchor, removed_lines, sha, source_path)
+                                 collect_pull_request, reanchor, removed_lines, sha, source_path)
 from nfv_workflow.model import expression, render_model, select_candidates
 from nfv_workflow.publish import comment, marker, publication_allowed, publish, render
 from nfv_workflow.source_binding import bind_source, Parser
@@ -631,6 +631,57 @@ class PublicationTests(ScratchTest):
             render(report, data, self.url)
 
 class CollectionTests(unittest.TestCase):
+    def test_pre_patch_source_uses_immutable_base_tree_and_keeps_renamed_path(self):
+        api = self.api()
+        original = api.request
+        base_sha = event()["pull_request"]["base"]["sha"]
+        def request(path):
+            result = original(path)
+            if "/compare/" in path:
+                result["files"][0].update(status="renamed", previous_filename="src/old.cpp")
+            if path == f"repos/owner/project/git/trees/{base_sha}?recursive=1":
+                result["tree"] = [{"path": "src/old.cpp", "type": "blob",
+                                   "mode": "100644", "sha": "f" * 40}]
+            return result
+        original_blob = api.blob
+        api.request = request
+        api.blob = lambda repo, oid: ("int f(int x) { return x - 1; }\n" if oid == "f" * 40
+                                     else original_blob(repo, oid))
+        result = collect(event(), api)
+        before = result["base_sources"]["src/f.cpp"]
+        self.assertEqual(before["path"], "src/old.cpp")
+        self.assertEqual(before["blob_sha"], "f" * 40)
+        self.assertEqual(before["changed_lines"], [1])
+        self.assertIn("x - 1", before["text"])
+        self.assertNotIn("x - 1", result["sources"]["src/f.cpp"]["text"])
+
+    def test_comment_only_skip_evidence_uses_immutable_base_and_head_blobs(self):
+        api = self.api()
+        original = api.request
+        base_sha = event()["pull_request"]["base"]["sha"]
+        requests = []
+        def request(path):
+            requests.append(path)
+            result = original(path)
+            if "/compare/" in path:
+                result["files"][0]["patch"] = "@@ -1 +1 @@\n-/* old */\n+/* new */"
+            if path == f"repos/owner/project/git/trees/{base_sha}?recursive=1":
+                result["tree"][0]["sha"] = "f" * 40
+            return result
+        def blob(repo, oid):
+            if oid == "f" * 40:
+                return "/* old */\nint f() { return 1; }\n"
+            if oid == "d" * 40:
+                return "/* new */\nint f() { return 1; }\n"
+            return "int f();\n"
+        api.request, api.blob = request, blob
+        result = collect(event(), api)
+        proof = result["comment_only_evidence"]["src/f.cpp"]
+        self.assertEqual(proof["head_blob_sha"], "d" * 40)
+        self.assertEqual(proof["base"]["blob_sha"], "f" * 40)
+        self.assertIn("/* old */", proof["base"]["text"])
+        self.assertIn(f"repos/owner/project/git/trees/{base_sha}?recursive=1", requests)
+
     def test_collects_python_module_context_without_importing_it(self):
         api = self.api()
         original = api.request
@@ -886,6 +937,81 @@ class CollectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(Abstain, "inventory"):
                     collect(captured, api, event_snapshot=True)
 
+    def test_pr_url_freezes_open_or_merged_metadata_before_later_changes(self):
+        for merged in (False, True):
+            with self.subTest(merged=merged):
+                captured = event()
+                captured["pull_request"].update(changed_files=1, body="Captured intent")
+                if not merged:
+                    captured["action"] = "opened"
+                    captured["pull_request"].update(state="open", merged=False, merge_commit_sha=None)
+                else:
+                    captured["pull_request"]["head"]["repo"] = None
+                api = self.api()
+                request, pages = api.request, api.pages
+                calls = []
+                def frozen_request(path):
+                    calls.append(path)
+                    if path.lower().endswith("/pulls/7"):
+                        if len(calls) == 1:
+                            return copy.deepcopy(captured["pull_request"])
+                        return {**captured["pull_request"], "state": "closed", "merged": False,
+                                "body": "Later intent", "changed_files": 999,
+                                "head": {"sha": "f" * 40}, "base": {"sha": "e" * 40}}
+                    result = request(path)
+                    if "/compare/" in path:
+                        return {**result, "commits": pages("fixture/commits"), "total_commits": 1}
+                    return result
+                def frozen_pages(path):
+                    self.assertFalse(path.endswith("/pulls/7/commits"))
+                    return pages(path)
+                api.request, api.pages = frozen_request, frozen_pages
+                result = collect_pull_request("https://github.com/Owner/Project/pull/7/?tab=files#discussion", api)
+                self.assertEqual(result["identity"], identity(captured))
+                self.assertEqual(result["signals"][0]["text"], "Captured intent")
+                self.assertEqual({x["kind"] for x in result["signals"]}, {"description", "comment", "commit"})
+                self.assertEqual(result["changed"], {"src/f.cpp": [1]})
+                self.assertIn("src/f.h", result["sources"])
+                self.assertIn("repos/owner/project/compare/" + "b" * 40 + "..." + "a" * 40, calls)
+                self.assertIn("repos/owner/project/git/trees/" + "a" * 40 + "?recursive=1", calls)
+
+    def test_pr_url_rejects_unsupported_urls_before_api_access(self):
+        urls = ("http://github.com/owner/project/pull/7", "https://example.com/owner/project/pull/7",
+                "https://github.com.example.com/owner/project/pull/7",
+                "https://user@github.com/owner/project/pull/7", "https://github.com:443/owner/project/pull/7",
+                "https://github.com/owner/project/issues/7", "https://github.com/owner/project/pull/0",
+                "https://github.com/owner/project/pull/7/files", "https://github.com/../project/pull/7",
+                "https://github.com/owner/%2e%2e/pull/7", " https://github.com/owner/project/pull/7",
+                "https://github.com/owner/project/pull/7\n")
+        api = self.api()
+        with patch.object(api, "request") as request:
+            for url in urls:
+                with self.subTest(url=url), self.assertRaisesRegex(Abstain, "PR URL|pull/NUMBER"):
+                    collect_pull_request(url, api)
+        request.assert_not_called()
+
+    def test_pr_url_rejects_wrong_identity_closed_unmerged_and_incomplete_inventory(self):
+        for change, diagnostic in (
+                ({"number": 8}, "PR number"),
+                ({"base": {"sha": "b" * 40, "repo": {"full_name": "other/project"}}}, "PR base"),
+                ({"head": {"sha": "main"}}, "immutable"),
+                ({"merged": False}, "closed without merging"),
+                ({"changed_files": None}, "invalid PR snapshot"),
+                ({"changed_files": 2}, "inventory")):
+            with self.subTest(change=change):
+                api = self.api()
+                request, pages = api.request, api.pages
+                def invalid_request(path):
+                    result = request(path)
+                    if path.endswith("/pulls/7"):
+                        return {**result, **change}
+                    if "/compare/" in path:
+                        return {**result, "commits": pages("fixture/commits"), "total_commits": 1}
+                    return result
+                api.request = invalid_request
+                with self.assertRaisesRegex(Abstain, diagnostic):
+                    collect_pull_request("https://github.com/owner/project/pull/7", api)
+
     def test_malformed_current_identity_is_not_a_successful_superseded_skip(self):
         for field, value in (("head", {"sha": "moving-ref"}), ("state", "unknown"), ("merged", None)):
             with self.subTest(field=field):
@@ -1001,6 +1127,26 @@ class AdmissionTests(ScratchTest):
         self.assertIn("<!-- nfv-pr-attempt:owner/project:7:42 -->", self.writes[0]["body"])
         self.assertIn("a" * 40, self.writes[0]["body"])
 
+    def test_start_notice_is_two_compact_lines_with_snapshot_and_retry_links(self):
+        self.assertTrue(admission.admit(self.event, self.api, "42"))
+        body = self.writes[0]["body"]
+        marker_line, snapshot, policy = body.split("\n\n", 1)[0].splitlines()
+        self.assertEqual(marker_line, "<!-- nfv-pr-attempt:owner/project:7:42 -->")
+        self.assertIn("[head `aaaaaaa`](https://github.com/owner/project/commit/" + "a" * 40 + ")", snapshot)
+        self.assertIn("[base `bbbbbbb`](https://github.com/owner/project/commit/" + "b" * 40 + ")", snapshot)
+        self.assertIn("[Run and diagnostics](https://github.com/owner/project/actions/runs/42)", snapshot)
+        self.assertIn("Keep this deduplication record", policy)
+        self.assertIn("one automatic review attempt, including failures", policy)
+        self.assertIn("<details><summary>Review behavior and retries</summary>", body)
+        self.assertIn("updated, closed or merged", body)
+        self.assertIn("including when there are no NFV refutations", body)
+        self.assertIn("Operational failures remain visible in the linked run", body)
+        self.assertIn("Later pushes or draft-to-ready transitions do not start another review", body)
+        self.assertIn("rerun the original workflow to retry a failed attempt", body)
+        self.assertTrue(body.endswith("</details>"))
+        visible = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", snapshot) + " " + policy
+        self.assertLessEqual(len(visible), 240)
+
     def test_explicit_rerun_reuses_reservation_without_another_start_comment(self):
         self.assertTrue(admission.admit(self.event, self.api, "42"))
         self.assertTrue(admission.admit(self.event, self.api, "42", 2))
@@ -1112,6 +1258,53 @@ class TemplateTests(unittest.TestCase):
 
     def lock(self):
         return (self.template / "nfv-pr-review.lock.yml").read_text(encoding="utf-8")
+
+    def test_budget_capture_supports_legacy_runtime_api(self):
+        from dataclasses import asdict
+        compiled = next(line.strip()[5:] for line in self.lock().splitlines()
+                        if line.strip().startswith('run: "') and "NFV_REVIEW_BUDGETS=" in line)
+        legacy = SimpleNamespace(audit_limits=audit_limits, BUDGET_VARIABLES=cli.BUDGET_VARIABLES)
+        for source in (self.source(), json.loads(compiled)):
+            command = re.search(r'NFV_REVIEW_BUDGETS="\$\((python -c .*?)\)"', source)[1]
+            script = shlex.split(command)[2]
+            for env in ({}, {"NFV_PROOF_ROUNDS": "7"},
+                        {"NFV_REVIEW_BUDGETS": '{"proof_rounds":9}', "NFV_PROOF_ROUNDS": "2"}):
+                with self.subTest(compiled=source != self.source(), env=env), \
+                        patch.dict(os.environ, env, clear=True), \
+                        patch.dict(sys.modules, {"nfv_workflow.cli": legacy}), \
+                        redirect_stdout(io.StringIO()) as output:
+                    exec(script, {})
+                    limits = asdict(audit_limits())
+                    self.assertEqual(json.loads(output.getvalue()),
+                                     {field: limits[field] for _, field in cli.BUDGET_VARIABLES})
+            with patch.dict(os.environ, {"NFV_PROOF_ROUNDS": "invalid"}, clear=True), \
+                    patch.dict(sys.modules, {"nfv_workflow.cli": legacy}), self.assertRaises(Abstain):
+                exec(script, {})
+
+    def test_manual_lean_benchmark_never_runs_on_prs_or_nightly_events(self):
+        source = (self.template / "nfv-lean-bench.yml").read_text(encoding="utf-8")
+        triggers = source.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^  (\w+):$", triggers), ["workflow_dispatch"])
+        self.assertIn("contents: read", source)
+        self.assertIn("copilot-requests: none", source)
+        self.assertNotRegex(source, r"(?m)^\s+[\w-]+:\s*write\s*$")
+        self.assertIn("ref: ${{ github.sha }}", source)
+        self.assertIn("persist-credentials: false", source)
+        self.assertIn("nfv.lean_benchmark evaluate", source)
+        self.assertIn('default: "claude-opus-5.5"', source)
+        self.assertIn("NFV_MODEL: ${{ inputs.model }}", source)
+        self.assertIn('--profile "$NFV_PROFILE"', source)
+        self.assertIn("Both verifies first, then refutes using the same frozen model", source)
+        self.assertIn("NFV_PHASE: ${{ inputs.phase }}", source)
+        self.assertNotIn('["unbounded","refute"]', source)
+        self.assertIn("COPILOT_GITHUB_TOKEN is required", source)
+        self.assertIn("NFV_EXPECTED_LOGIN", source)
+        self.assertIn("2>&1 | tee", source)
+        self.assertIn("set -euo pipefail", source)
+        self.assertIn("--succeeded \"$EVALUATION_SUCCEEDED\"", source)
+        self.assertIn("if: always() && steps.prepare.outcome == 'success'", source)
+        self.assertIn("include-hidden-files: true", source)
+        self.assertNotIn("continue-on-error", source)
 
     def test_public_release_checkout_needs_no_release_secret(self):
         for name, count in (("nfv-pr-review", 2), ("nfv-source-context", 1)):
@@ -1261,6 +1454,94 @@ class TemplateTests(unittest.TestCase):
             template = (self.template / f"{name}.md").read_text(encoding="utf-8")
             self.assertIn('--event "$GITHUB_EVENT_PATH" --event-snapshot', template)
 
+    def test_repository_contributor_policy_gates_reservation_without_changing_client_defaults(self):
+        for text in (self.source(), self.lock()):
+            block = text.split("\n  nfv_admission:", 1)[1].split("\n  repository_context:", 1)[0]
+            self.assertIn("if: github.repository == 'microsoft/neuro-formal-verification'", block)
+            self.assertIn("github.repository != 'microsoft/neuro-formal-verification'", block)
+            self.assertIn("steps.contributor_policy.outputs.allowed == 'true'", block)
+            self.assertLess(block.index("id: contributor_policy"), block.index("id: admit"))
+            self.assertIn("context.payload.action === 'ready_for_review'", block)
+            self.assertIn("canWrite(context.actor)", block)
+
+    def test_budget_failure_precedes_admission_and_keeps_eligible_context_runnable(self):
+        for name, job in (("nfv-pr-review", "nfv_admission"),
+                          ("nfv-source-context", "nfv_budget_status")):
+            for suffix in (".md", ".lock.yml"):
+                with self.subTest(name=name, suffix=suffix):
+                    source = (self.template / (name + suffix)).read_text(encoding="utf-8")
+                    block = re.search(rf"(?ms)^  {job}:\n(.*?)(?=^  \w|\Z)", source)[1]
+                    condition = re.search(r"(?m)^    if: (.*(?:\n      [^\n]*)*)", block)[1]
+                    self.assertTrue(condition.startswith(("vars.NFV_RELEASE_SHA", ">\n")))
+                    # The gate job must succeed under budget, not be skipped and
+                    # consequently skip the agent that depends on every custom job.
+                    self.assertNotIn("daily_ai_credits", condition)
+                    self.assertRegex(block, r"needs: (?:\[activation\]|activation)\n")
+                    first = block.split("    steps:\n", 1)[1]
+                    if suffix == ".lock.yml":
+                        before_guard, first = first.split("      - name: Fail if", 1)
+                        self.assertIn("name: Configure GH_HOST for enterprise compatibility", before_guard)
+                        self.assertNotIn("uses:", before_guard)
+                        first = "      - name: Fail if" + first
+                    self.assertRegex(first, r"^\s+- name: Fail if the daily AI-credit guard blocked")
+                    self.assertIn("if: needs.activation.outputs.daily_ai_credits_exceeded == 'true'", first)
+                    self.assertIn("NFV review was not performed", first)
+                    self.assertIn("conservative estimates included in total", first)
+                    self.assertNotIn("continue-on-error", block)
+                    if job == "nfv_admission":
+                        self.assertLess(block.index("exit 1"), block.index("Reserve the PR"))
+            compiled = (self.template / (name + ".lock.yml")).read_text(encoding="utf-8")
+            agent = re.search(r"(?ms)^  agent:\n(.*?)(?=^  \w|\Z)", compiled)[1]
+            self.assertIn(f"- {job}", agent)
+            self.assertIn("needs.activation.outputs.daily_ai_credits_exceeded != 'true'", agent)
+
+    @unittest.skipUnless(shutil.which("bash"), "Requires bash for the Actions guard step")
+    def test_budget_block_scripts_fail_with_accounting_and_no_reservation(self):
+        import textwrap
+        for name in ("nfv-pr-review", "nfv-source-context"):
+            source = (self.template / (name + ".md")).read_text(encoding="utf-8")
+            step = source.split("- name: Fail if the daily AI-credit guard blocked", 1)[1]
+            script = re.search(r"run: \|\n((?:          [^\n]*\n)+)", step)[1]
+            directory = Path(__file__).parent / ".general-scratch" / uuid.uuid4().hex
+            directory.mkdir(parents=True)
+            self.addCleanup(shutil.rmtree, directory)
+            summary = directory.resolve() / "summary.txt"
+            repository = Path(__file__).parents[2]
+            environment = {**os.environ, "NFV_AIC_TOTAL": "5000", "NFV_AIC_ESTIMATED": "4000",
+                           "NFV_AIC_THRESHOLD": "5000",
+                           "GITHUB_STEP_SUMMARY": (directory.relative_to(repository) / "summary.txt").as_posix()}
+            if os.name == "nt":
+                environment["WSLENV"] = ":".join(filter(None, [
+                    environment.get("WSLENV", ""), "NFV_AIC_TOTAL", "NFV_AIC_ESTIMATED",
+                    "NFV_AIC_THRESHOLD", "GITHUB_STEP_SUMMARY",
+                ]))
+            result = subprocess.run(
+                ["bash", "-e"], input=textwrap.dedent(script).encode(), capture_output=True,
+                cwd=repository, env=environment,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("::error::NFV review was not performed", result.stdout.decode())
+            self.assertTrue(summary.is_file(), result.stderr.decode())
+            self.assertIn("5000 AIC", summary.read_text())
+            self.assertIn("4000 AIC", summary.read_text())
+            self.assertIn("not provider billing", summary.read_text())
+            self.assertEqual([path.name for path in directory.iterdir()], ["summary.txt"])
+
+    def test_reviewer_runtime_has_fixed_accounting_and_no_oidc_escalation(self):
+        pin = "github/gh-aw-actions/setup@a83eaf07e756a15e65f669eb32d00787cf5a2569"
+        for name in ("nfv-pr-review", "nfv-source-context"):
+            lock = (self.template / (name + ".lock.yml")).read_text(encoding="utf-8")
+            self.assertIn(pin, lock)
+            self.assertNotIn("id-token:", lock)
+            self.assertNotIn("conclusion_admission.cjs", lock)
+        worker = (self.template / "nfv-source-context.lock.yml").read_text(encoding="utf-8")
+        self.assertIn("GH_AW_ACTIVATION_CHECK_RUN_ID: ${{ job.check_run_id }}", worker)
+        self.assertNotIn("INPUTS_JSON: ${{ toJSON(inputs) }}", worker)
+        caller = self.source().split("\n  repository_context:", 1)[1].split("\n  agent:", 1)[0]
+        self.assertNotIn("secrets: inherit", caller)
+        self.assertIn("COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}", caller)
+
     def test_all_target_branches_activation_rejects_forks_without_auditing_pushes(self):
         gate = re.search(r"\n  activation:\n    name: activation\n    if: >\n(.*?)\n    runs-on:",
                          self.lock(), re.DOTALL).group(1)
@@ -1350,16 +1631,40 @@ class TemplateTests(unittest.TestCase):
         self.assertIn('root / "collection-status.json"', post)
         self.assertNotIn('load("nfv-context-input.json")', post)
 
-    def test_billing_defaults_preserve_pat_auth_and_allow_an_org_billed_caller(self):
+    def test_self_review_uses_organization_billing_without_pat_fallback(self):
         source, lock = self.source(), self.lock()
         worker = (self.template / "nfv-source-context.md").read_text(encoding="utf-8")
-        self.assertIn("  copilot-requests: none\n", source)
-        self.assertIn("      copilot-requests: none\n", source)
-        self.assertIn("  copilot-requests: none\n", worker)
+        self.assertIn("  copilot-requests: write\n", source)
+        self.assertIn("      copilot-requests: write\n", source)
+        self.assertIn("  copilot-requests: write\n", worker)
         self.assertIn("      COPILOT_GITHUB_TOKEN:\n        required: false\n", worker)
         for compiled in (lock, (self.template / "nfv-source-context.lock.yml").read_text(encoding="utf-8")):
-            self.assertNotRegex(compiled, r"(?m)^\s+copilot-requests: write$")
-            self.assertIn("secrets.COPILOT_GITHUB_TOKEN", compiled)
+            for name in ("agent", "detection"):
+                with self.subTest(workflow=compiled == lock, job=name):
+                    job = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  \S|\Z)", compiled)[1]
+                    self.assertIn("      copilot-requests: write", job)
+                    tokens = re.findall(r"(?m)^          COPILOT_GITHUB_TOKEN: (.+)$", job)
+                    self.assertEqual(tokens, ["${{ github.token }}"])
+                    self.assertIn("          S2STOKENS: true\n", job)
+
+    def test_nightly_inference_uses_only_organization_billed_actions_tokens(self):
+        caller = (self.template / "nfv-micro-bench.yml").read_text(encoding="utf-8")
+        source = (self.template / "nfv-micro-bench-worker.md").read_text(encoding="utf-8")
+        lock = (self.template / "nfv-micro-bench-worker.lock.yml").read_text(encoding="utf-8")
+        self.assertIn("  copilot-requests: write\n", caller)
+        self.assertIn("      copilot-requests: write\n", caller)
+        self.assertIn("  copilot-requests: write\n", source)
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", caller)
+        self.assertNotIn("secrets.COPILOT_GITHUB_TOKEN", lock)
+        manifest = json.loads(re.search(r"(?m)^# gh-aw-manifest: (.+)$", lock)[1])
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", manifest["secrets"])
+        for name in ("agent", "detection"):
+            with self.subTest(job=name):
+                job = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  \S|\Z)", lock)[1]
+                self.assertIn("      copilot-requests: write", job)
+                tokens = re.findall(r"(?m)^          COPILOT_GITHUB_TOKEN: (.+)$", job)
+                self.assertEqual(tokens, ["${{ github.token }}"])
+                self.assertIn("          S2STOKENS: true\n", job)
 
     def test_evaluation_is_owned_by_a_deterministic_sandboxed_sdk_driver(self):
         source, lock = self.source(), self.lock()
@@ -1368,17 +1673,20 @@ class TemplateTests(unittest.TestCase):
         frontmatter, prompt = source.split("\n---\n", 1)
         setup = frontmatter.split("post-steps:", 1)[0]
         self.assertIn("copilot-sdk: true", setup)
-        self.assertIn("driver: nfv-plugin/workflow/sandbox_driver.cjs", setup)
+        self.assertIn("driver: nfv-plugin/workflow/sandbox_driver.py", setup)
+        self.assertIn('version: "1.0.103"', setup)
+        self.assertIn("github-copilot-sdk==1.0.16", lock)
+        self.assertNotIn("install_copilot_sdk.sh", lock)
         self.assertIn("GH_AW_COPILOT_SDK_DRIVER: 1", lock)
         self.assertIn('GH_AW_HARNESS_MAX_RETRIES: "0"', source)
         self.assertIn("GH_AW_HARNESS_MAX_RETRIES: 0", lock)
-        self.assertIn("sandbox_driver.cjs", lock)
+        self.assertIn("sandbox_driver.py", lock)
         self.assertNotIn("nfv-workflow extract", setup)
         self.assertNotIn("nfv-workflow audit", setup)
         self.assertIn("supervised foreground process", prompt)
         self.assertIn("There is no outer model session", prompt)
         self.assertIn('"./nfv-plugin[inference]"', source)
-        self.assertNotIn("COPILOT_GITHUB_TOKEN:", frontmatter)
+        self.assertNotIn("COPILOT_GITHUB_TOKEN:", setup.split("\nsteps:", 1)[1])
         self.assertNotIn('GITHUB_AW: "false"', source)
         self.assertNotIn("  bash:", source)
         self.assertNotIn("  edit:", source)
@@ -1507,6 +1815,13 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("Conjunctions and multiple ensures are permitted", " ".join(prompt.split()))
         self.assertIn("negates their complete conjunction", " ".join(prompt.split()))
 
+    def test_patch_review_mode_reaches_foreground_extraction(self):
+        source, lock = self.source(), self.lock()
+        for value in (source, lock.replace('\\"', '"')):
+            self.assertIn("NFV_REVIEW_MODE", value)
+            self.assertIn("vars.NFV_REVIEW_MODE", value)
+            self.assertIn('echo "NFV_REVIEW_MODE=$NFV_REVIEW_MODE"', value)
+
     def test_verifier_uses_hash_pinned_archive_and_explicit_bundled_z3(self):
         source = self.source()
         self.assertIn("a46a9ff7cdd720f7955854c78e95df13f4cfe6b80691b05f8654fe19e8267179", source)
@@ -1514,6 +1829,22 @@ class TemplateTests(unittest.TestCase):
         self.assertIn('echo "NFV_Z3_PATH=${solvers[0]}" >> "$GITHUB_ENV"', source)
         self.assertIn('echo "NFV_DAFNY_PATH=$dafny_dir/dafny" >> "$GITHUB_ENV"', source)
         self.assertNotIn("setup-dafny-action", source)
+
+    def test_review_backend_selects_pinned_toolchain_before_inference(self):
+        source, lock = self.source(), self.lock()
+        for value in (source, lock.replace('\\"', '"')):
+            self.assertIn("vars.NFV_BACKEND", value)
+            self.assertIn("NFV_BACKEND must be dafny or lean", value)
+            self.assertIn("lean-4.19.0-linux.tar.zst", value)
+            self.assertIn("6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe", value)
+            self.assertIn('echo "NFV_LEAN_PATH=$lean_dir/bin/lean" >> "$GITHUB_ENV"', value)
+            self.assertIn('echo "NFV_BACKEND=$NFV_BACKEND" >> "$GITHUB_ENV"', value)
+        self.assertIn("if: vars.NFV_BACKEND == '' || vars.NFV_BACKEND == 'dafny'", source)
+        self.assertIn("if: vars.NFV_BACKEND == 'lean'", source)
+        self.assertLess(source.index("Validate backend before admission"), source.index("Reserve the PR's"))
+        self.assertLess(source.index("Install pinned Lean"), source.index("Install trusted plugin"))
+        self.assertNotIn("vars.NFV_BACKEND", (self.template / "nfv-micro-bench-worker.md").read_text(
+            encoding="utf-8"))
 
     def test_separate_source_only_session_precedes_analysis(self):
         source, lock = self.source(), self.lock()
@@ -1689,7 +2020,7 @@ class AuditTests(ScratchTest):
                     patch("nfv_workflow.cli.run_general", new=AsyncMock(side_effect=failed)), \
                     patch("nfv_workflow.publish.comment") as render_comment:
                 with self.assertRaisesRegex(Abstain, "NFV audit incomplete"):
-                    audit(proposals, (6, 10, 60))
+                    audit(proposals, (6, 2, 60))
             render_comment.assert_not_called()
             self.assertEqual(json.loads((out / "report.json").read_text()), report)
             self.assertFalse((out / "comment.md").exists())
@@ -1706,14 +2037,14 @@ class AuditTests(ScratchTest):
         with patch.dict(os.environ, {"NFV_BUNDLE": str(captured), "NFV_OUT": str(out)}), \
                 patch("nfv_workflow.cli.run_general", side_effect=TimeoutError("client startup")):
             with self.assertRaises(TimeoutError):
-                audit(proposals, (6, 10, 60))
+                audit(proposals, (6, 2, 60))
         self.assertTrue(all(not (out / name).exists() for name in names))
 
     def test_requires_trusted_bundle(self):
         (self.directory / "p.json").write_text("[]")
         with patch.dict(os.environ, {"NFV_BUNDLE": "", "NFV_OUT": str(self.directory / "out")}):
             with self.assertRaises(Abstain):
-                audit(self.directory / "p.json", (6, 10, 60))
+                audit(self.directory / "p.json", (6, 2, 60))
 
     def test_no_properties_writes_no_review(self):
         (self.directory / "p.json").write_text("[]")
@@ -1721,7 +2052,7 @@ class AuditTests(ScratchTest):
         out = self.directory / "out"
         with patch.dict(os.environ, {"NFV_BUNDLE": str(self.directory / "b.json"), "NFV_OUT": str(out),
                                      "GITHUB_REPOSITORY": "owner/project", "GITHUB_RUN_ID": "1"}):
-            summary = audit(self.directory / "p.json", (6, 10, 60))
+            summary = audit(self.directory / "p.json", (6, 2, 60))
         self.assertEqual(summary["findings"], 0)
         body = Path(summary["comment"]).read_text(encoding="utf-8")
         self.assertIn("0 refuted, 0 verified", body)
@@ -1742,6 +2073,22 @@ class AuditTests(ScratchTest):
         self.assertIn("Quoted claim: never negative", body)
         self.assertIn("```dafny\nensures result >= 0\n```", body)
         self.assertIn("p1: Abstain: no witness", body)
+
+    def test_pr_comment_is_collapsed_under_its_headline(self):
+        data = bundle()
+        report = {"identity": data["identity"], "findings": [], "errors": [],
+                  "abstentions": [{"id": "p1", "reason": "</details></summary> escape"}],
+                  "properties": [{"property": "Keep </details> input\non one line",
+                                  "status": "abstained", "quote": "claim"}]}
+        body = comment(report, data, "https://github.com/owner/project/actions/runs/1", 1)
+        visible = body.split("<details><summary>Full report:", 1)[0]
+        self.assertTrue(visible.startswith(marker(data["identity"])))
+        self.assertIn("# NFV: no refutations in PR #7", visible)
+        self.assertIn("| Property | Outcome | Description |\n| --- | --- | --- |", visible)
+        self.assertIn("| P1 | abstained | Keep &lt;/details&gt; input on one line |", visible)
+        self.assertIn("translated models under their stated assumptions", visible)
+        self.assertTrue(body.endswith("</details>\n\n<!-- gh-aw-workflow-id: nfv-pr-review -->"))
+        self.assertEqual(body.count("</details>"), 2)
 
     def test_awf_provider_targets_the_api_proxy(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -1765,17 +2112,21 @@ class AuditTests(ScratchTest):
         with patch.dict(os.environ, {"NFV_BUNDLE": str(self.directory / "b.json"),
                                      "NFV_OUT": str(self.directory / "out")}):
             with self.assertRaises(Abstain):
-                audit(self.directory / "p.json", (6, 10, 60))
+                audit(self.directory / "p.json", (6, 2, 60))
 
     def test_budget_comes_from_trusted_environment(self):
         from nfv_workflow.general import Limits
         self.assertEqual(audit_limits({}), Limits())
         self.assertEqual(audit_limits({"NFV_SYNTAX_ROUNDS": "", "NFV_PROOF_ROUNDS": " "}), Limits())
         limits = audit_limits({"NFV_SYNTAX_ROUNDS": "10", "NFV_PROOF_ROUNDS": "20",
+                               "NFV_PROOF_ROUNDS_VERIF": "7", "NFV_NUM_REFUT": "3",
                                "NFV_VERIFIER_TIMEOUT": "120", "NFV_PROPERTY_SECONDS": "2700"})
         self.assertEqual((limits.syntax_rounds, limits.proof_rounds, limits.verifier_timeout,
-                          limits.entry_seconds, limits.model_timeout), (10, 20, 120, 2700, 240))
+                          limits.entry_seconds, limits.model_timeout, limits.proof_rounds_verif,
+                          limits.num_refut), (10, 20, 120, 2700, 240, 7, 3))
         for bad in ({"NFV_PROOF_ROUNDS": "31"}, {"NFV_SYNTAX_ROUNDS": "-1"},
+                    {"NFV_PROOF_ROUNDS_VERIF": "31"}, {"NFV_NUM_REFUT": "0"},
+                    {"NFV_NUM_REFUT": "31"}, {"NFV_PROOF_ROUNDS_VERIF": "-1"},
                     {"NFV_VERIFIER_TIMEOUT": "0"}, {"NFV_PROPERTY_SECONDS": "1e3"}):
             with self.assertRaises(Abstain):
                 audit_limits(bad)
@@ -1790,16 +2141,33 @@ class AuditTests(ScratchTest):
 
     def test_workflow_exports_budget_variables(self):
         text = (Path(__file__).parents[2] / ".github" / "workflows" / "nfv-pr-review.md").read_text(encoding="utf-8")
-        for name in ("NFV_SYNTAX_ROUNDS", "NFV_PROOF_ROUNDS", "NFV_VERIFIER_TIMEOUT",
-                     "NFV_PROPERTY_SECONDS", "NFV_REPAIR_MODEL_VALIDATION"):
+        for name in ("NFV_SYNTAX_ROUNDS", "NFV_PROOF_ROUNDS", "NFV_PROOF_ROUNDS_VERIF",
+                     "NFV_NUM_REFUT", "NFV_VERIFIER_TIMEOUT", "NFV_PROPERTY_SECONDS",
+                     "NFV_MODEL_TIMEOUT", "NFV_REVIEW_BUDGETS"):
             self.assertIn(f"{name}: ${{{{ vars.{name} }}}}", text)
             self.assertIn(f'echo "{name}=${name}"', text)
+
+    def test_central_budget_json_overrides_legacy_variables_and_rejects_bad_settings(self):
+        from nfv_workflow.general import Limits
+        limits = audit_limits({"NFV_REVIEW_BUDGETS": json.dumps({
+            "proof_rounds": 11, "proof_rounds_verif": 7, "num_refut": 3, "model_timeout": 300}),
+            "NFV_PROOF_ROUNDS": "2"})
+        self.assertEqual((limits.proof_rounds, limits.proof_rounds_verif, limits.num_refut,
+                          limits.model_timeout), (11, 7, 3, 300))
+        self.assertEqual(audit_limits({"NFV_REVIEW_BUDGETS": "{}"}), Limits())
+        for value in ("invalid", "[]", "null", '{"backend":"lean"}', '{"proof_rounds":true}',
+                      '{"proof_rounds":2.5}', '{"proof_rounds":31}', '{"num_refut":0}',
+                      '{"verifier_timeout":0}', '{"minimize_assumptions":false}'):
+            with self.subTest(value=value), self.assertRaises(Abstain):
+                audit_limits({"NFV_REVIEW_BUDGETS": value})
 
     def test_workflow_exports_independent_default_on_followup_flags(self):
         text = (Path(__file__).parents[2] / ".github" / "workflows" / "nfv-pr-review.md").read_text(encoding="utf-8")
         for name in ("NFV_SIMPLIFY_REFUTATIONS", "NFV_CHECK_FIXES"):
             self.assertIn(f"{name}: ${{{{ vars.{name} || 'true' }}}}", text)
             self.assertIn(f'echo "{name}=${name}"', text)
+        self.assertIn("Accepted refutations from either backend", text)
+        self.assertIn("with no backend-specific flags", text)
 
 
 @unittest.skipUnless(shutil.which("dafny"), "Dafny integration requires installed Dafny")

@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -34,13 +35,18 @@ class FakeCLI:
             self.variables["NFV_RELEASE_SHA"] = "d" * 40 if case.get("wrong_pin") else RELEASE
         self.installed = False
         self.extension_installed = not case.get("missing_extension")
+        self.enabled = False
+        self.activation_reads = 0
 
     def source(self, path, pin):
         source = (SOURCE.parents[1] / path).read_text(encoding="utf-8")
         if self.case.get("missing_gate"):
             source = source.replace(INSTALL.ACTIVATION_GATE, "true")
+        if self.case.get("legacy_backend"):
+            source = source.replace("vars.NFV_BACKEND", "vars.LEGACY_UNUSED")
         if path.endswith(".lock.yml"):
             return source
+        source = INSTALL.configure_copilot_permissions(source, path, "pat")
         if self.case.get("organization_billing"):
             source = INSTALL.configure_copilot_permissions(source, path, "organization")
         if self.case.get("mismatched_billing") and path.endswith("nfv-pr-review.md"):
@@ -105,11 +111,11 @@ class FakeCLI:
             if rest[0] == "install":
                 self.extension_installed = True
                 return 0, ""
-            return 0, "gh aw\tgithub/gh-aw\tv1.2.2" if self.extension_installed else ""
+            return 0, f"gh aw\tgithub/gh-aw\t{INSTALL.COMPILER}" if self.extension_installed else ""
         if command == "aw":
             if rest[0] == "version":
                 return 0, "gh aw version " + ("v0.88.7" if self.case.get("wrong_compiler")
-                                             else self.case.get("installed_compiler", "v1.2.2"))
+                                             else self.case.get("installed_compiler", INSTALL.COMPILER))
             if rest[0] == "add":
                 self.installed = True
                 for path in (*INSTALL.WORKFLOW_FILES, ".github/aw/actions-lock.json"):
@@ -119,7 +125,7 @@ class FakeCLI:
                     file.parent.mkdir(parents=True, exist_ok=True)
                     pin = "d" * 40 if self.case.get("wrong_package") else RELEASE
                     text = self.source(path, pin) if path in INSTALL.WORKFLOW_FILES else json.dumps(
-                        {"entries": {"github/gh-aw-actions/setup@v1.2.2": {"sha": "c" * 40}}})
+                        {"entries": {f"github/gh-aw-actions/setup@{INSTALL.COMPILER}": {"sha": "c" * 40}}})
                     file.write_text(text, encoding="utf-8")
                 for path in INSTALL.SHARED_FILES:
                     file = self.root / path
@@ -136,6 +142,14 @@ class FakeCLI:
                 attributes.write_bytes(before + (rule + "\n").encode())
                 return 0, "Installed (fixture)"
             if rest[0] == "compile":
+                if self.case.get("installed_compiler", INSTALL.COMPILER) == INSTALL.COMPILER:
+                    for path in INSTALL.WORKFLOW_FILES:
+                        if path.endswith(".lock.yml") and (self.root / path).exists():
+                            file = self.root / path
+                            lock = re.sub(
+                                r"(?ms)(^  (?:activation|conclusion):\n.*?^    permissions:\n)",
+                                r"\1      id-token: write\n", file.read_text(encoding="utf-8"))
+                            file.write_text(lock, encoding="utf-8", newline="\n")
                 if self.case.get("expected_billing"):
                     for path in INSTALL.BILLING_SCOPES:
                         source = (self.root / path).read_text(encoding="utf-8")
@@ -156,16 +170,24 @@ class FakeCLI:
             if action == "set":
                 self.variables[name] = rest[-1]
                 return 0, ""
-            return 0, "wrong-model" if self.case.get("wrong_model_readback") else self.variables[name]
+            wrong = self.case.get("wrong_model_readback") or (
+                name == "NFV_BACKEND" and self.case.get("wrong_backend_readback"))
+            return 0, "wrong-value" if wrong else self.variables[name]
         if command == "workflow":
             if self.case.get("unregistered"):
                 return 1, "HTTP 404: Not Found"
             if rest[0] == "disable":
+                if self.enabled and self.case.get("rollback_failure"):
+                    return 1, "HTTP 403: disable denied"
                 if not self.case.get("disable_ineffective"):
                     self.state = "disabled_manually"
+                self.enabled = False
             elif rest[0] == "enable":
+                self.enabled = True
                 if not self.case.get("enable_ineffective"):
                     self.state = "active"
+                if self.case.get("enable_error"):
+                    return 1, "HTTP 502: response lost"
             else:
                 raise AssertionError(f"Unexpected workflow operation: {args}")
             return 0, ""
@@ -190,6 +212,12 @@ class FakeCLI:
             if "/actions/variables/NFV_RELEASE_SHA" in endpoint:
                 return 0, json.dumps({"value": "d" * 40 if self.case.get("wrong_pin") else RELEASE})
             if "/actions/workflows/" in endpoint:
+                if self.enabled:
+                    self.activation_reads += 1
+                    if self.case.get("activation_api_error"):
+                        return 1, "HTTP 503: state unavailable"
+                    if self.activation_reads <= self.case.get("delayed_active", 0):
+                        return 0, json.dumps({"state": "disabled_manually"})
                 return 0, json.dumps({"state": self.state})
             if "/releases/" in endpoint:
                 if self.case.get("missing_release"):
@@ -225,7 +253,7 @@ class FakeCLI:
                     return 1, "HTTP 404: Not Found"
                 pin = "d" * 40 if self.case.get("wrong_package") else RELEASE
                 path = endpoint.split("/contents/", 1)[1].split("?", 1)[0]
-                text = (self.case.get("release_installer", 'COMPILER = "v1.2.2"\n')
+                text = (self.case.get("release_installer", f'COMPILER = "{INSTALL.COMPILER}"\n')
                         if path == "workflow/install.py" else self.source(path, pin))
                 return 0, json.dumps({
                     "type": "file", "encoding": "base64",
@@ -235,11 +263,120 @@ class FakeCLI:
 
 
 class InstallerTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("NFV_GH_AW_RUNTIME") and shutil.which("node"),
+                         "Requires Node.js and NFV_GH_AW_RUNTIME pointing to pinned gh-aw actions/setup/js")
+    def test_pinned_runtime_accounts_for_skipped_and_unresolved_reusable_review(self):
+        root = Path(__file__).parent / ".general-scratch" / uuid.uuid4().hex
+        root.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, root)
+        script = r"""
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const runtime = path.resolve(process.argv[2]);
+const { getRunAIC } = require(path.join(runtime, "check_daily_aic_workflow_guardrail.cjs"));
+const { scanDailyAIC } = require(path.join(runtime, "daily_aic_scan.cjs"));
+global.core = { info() {}, warning() {}, debug() {} };
+const now = Date.parse("2026-12-03T00:00:00Z");
+const timestamp = new Date(now - 60000).toISOString();
+const run = { id: 1, run_attempt: 1, status: "completed", conclusion: "success",
+              workflow_id: 7, created_at: timestamp, updated_at: timestamp };
+let listings = 0;
+const artifactClient = {
+  async listArtifacts() { listings++; return { artifacts: [] }; },
+  async downloadArtifact() { assert.fail("No artifact should be downloaded"); },
+};
+async function scan(conclusion) {
+  let id = 0;
+  const jobs = ["", "repository_context / "].flatMap(prefix =>
+    ["activation", "agent", "detection", "conclusion"].map(name => ({
+      id: ++id, job_id: name, name: prefix + name, status: "completed", run_attempt: 1,
+      conclusion: ["activation", "conclusion"].includes(name) ? "success" :
+                  prefix ? "skipped" : name === "agent" ? conclusion : "skipped",
+      started_at: timestamp, completed_at: timestamp,
+    })));
+  const github = { rest: { actions: {
+    async getWorkflowRun() { return { data: { workflow_id: 7 } }; },
+    async listJobsForWorkflowRun() { return { data: { jobs } }; },
+  } } };
+  const budget = { async request(operation) { return operation(); },
+                   snapshot() { return { requests: 2 }; } };
+  return scanDailyAIC({
+    github, budget, artifactClient, getRunAIC,
+    context: { repo: { owner: "example", repo: "project" }, runId: 99 },
+    async listPage() { return { lookupMode: "workflow_id", sourceRunCount: 1,
+                                response: { data: { workflow_runs: [run] } } }; },
+    fallbackAIC: 1000, now, cachePath: path.join(process.argv[3], conclusion + ".jsonl"),
+  });
+}
+(async () => {
+  const skipped = (await scan("skipped")).countedRuns[0];
+  assert.equal(skipped.aic, 0);
+  assert.equal(skipped.accountingReason, "confirmed_zero");
+  assert.equal(skipped.source, "recorded");
+  assert.equal(listings, 0);
+  const executed = (await scan("success")).countedRuns[0];
+  assert.equal(executed.aic, 1000);
+  assert.equal(executed.source, "estimated");
+  assert.equal(listings, 1);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-", str(Path(os.environ["NFV_GH_AW_RUNTIME"]).resolve()), str(root.resolve())],
+            input=script, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_lock_hardening_is_repeatable_and_only_removes_unused_grants(self):
+        for path in INSTALL.BILLING_SCOPES:
+            authored = (SOURCE.parents[1] / path).read_text(encoding="utf-8")
+            lock_path = path.replace(".md", ".lock.yml")
+            hardened = (SOURCE.parents[1] / lock_path).read_text(encoding="utf-8")
+            generated = re.sub(
+                r"(?ms)(^  (?:activation|conclusion):\n.*?^    permissions:\n)",
+                r"\1      id-token: write # Request an OIDC token for authenticated services.\n",
+                hardened,
+            )
+            self.assertEqual(generated.count("      id-token: write"), 2)
+            self.assertEqual(INSTALL.harden_workflow_lock(generated, authored), hardened)
+            self.assertEqual(INSTALL.harden_workflow_lock(hardened, authored), hardened)
+            for feature in ("admission: true", "observability:", "connectors:", "id-token: write",
+                            "experiments:", "github-app:", "workload-identity:"):
+                with self.subTest(path=path, feature=feature), self.assertRaises(INSTALL.InstallError):
+                    INSTALL.harden_workflow_lock(generated, authored.replace("---\n", f"---\n{feature}\n", 1))
+            for unsafe in (
+                generated.replace('"admission":false', '"admission":true'),
+                generated.replace('"compiler_version":"v1.4.5"', '"compiler_version":"v1.4.6"'),
+                generated + "\n  unexpected:\n    permissions:\n      id-token: write\n",
+                generated + "\n        run: echo $ACTIONS_ID_TOKEN_REQUEST_TOKEN\n",
+                generated + "\n        run: node connector_azure_oidc.cjs\n",
+                generated + "\n        run: node conclusion_admission.cjs\n",
+            ):
+                with self.subTest(path=path), self.assertRaises(INSTALL.InstallError):
+                    INSTALL.harden_workflow_lock(unsafe, authored)
+
+    def test_hardening_validates_both_locks_before_writing_either(self):
+        root = Path(__file__).parent / ".general-scratch" / uuid.uuid4().hex
+        root.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, root)
+        for path in INSTALL.WORKFLOW_FILES:
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((SOURCE.parents[1] / path).read_bytes())
+        first = root / INSTALL.WORKFLOW_FILES[1]
+        generated = first.read_text(encoding="utf-8").replace(
+            "    permissions:\n", "    permissions:\n      id-token: write\n", 1)
+        first.write_text(generated, encoding="utf-8", newline="\n")
+        (root / INSTALL.WORKFLOW_FILES[3]).write_text("unexpected compiler output\n")
+        with self.assertRaises(INSTALL.InstallError):
+            INSTALL.harden_workflow_locks(root)
+        self.assertEqual(first.read_text(encoding="utf-8"), generated)
+
     def run_case(self, phase="install", **case):
         trusted_ref = case.pop("trusted_ref", None)
         release_tag = case.pop("selected_release", None)
         model = case.pop("model", "approved-model")
         billing = case.pop("billing", None)
+        backend = case.pop("backend", None)
         root = Path(__file__).parent / ".general-scratch" / uuid.uuid4().hex
         root.mkdir(parents=True)
         self.last_root = root
@@ -258,6 +395,10 @@ class InstallerTests(unittest.TestCase):
             installed = root / INSTALL.WORKFLOW_FILES[0]
             installed.parent.mkdir(parents=True)
             installed.write_text("Existing installation\n", encoding="utf-8")
+        for path, content in case.get("templates", {}).items():
+            template = root / path
+            template.parent.mkdir(parents=True, exist_ok=True)
+            template.write_text(content, encoding="utf-8", newline="\n")
         argv = ["--repository", "owner/project"]
         if phase == "install":
             if model is not None:
@@ -271,13 +412,17 @@ class InstallerTests(unittest.TestCase):
             argv += ["--release", release_tag]
         if billing is not None:
             argv += ["--billing", billing]
+        if backend is not None:
+            argv += ["--backend", backend]
         installer = INSTALL.Installer(INSTALL.options(argv))
         installer.root = root
         fake = FakeCLI(root, phase, **case)
+        self.last_cli = fake
         stdout, stderr = io.StringIO(), io.StringIO()
         error = None
         with patch.object(INSTALL.subprocess, "run", side_effect=fake), \
                 patch.object(INSTALL.shutil, "which", return_value="/tools/fixture"), \
+                patch.object(INSTALL.time, "sleep"), \
                 patch.dict(os.environ, {"GH_HOST": "github.com"}), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
             try:
@@ -312,12 +457,68 @@ class InstallerTests(unittest.TestCase):
                        "--body", "gpt-5.6-sol"], calls)
         self.assertIn(["gh", "variable", "get", "NFV_MODEL", "--repo", "owner/project"], calls)
 
+    def test_default_client_template_is_preserved_without_executing_or_completing_it(self):
+        template = "## What and why\n<!-- run client-check -->\n## Validation\n- [ ] Tests passed\n"
+        for path in (".github/pull_request_template.md", "PULL_REQUEST_TEMPLATE.md",
+                     "docs/PULL_REQUEST_TEMPLATE.md"):
+            with self.subTest(path=path):
+                error, calls, _ = self.run_case(templates={path: template})
+                self.assertIsNone(error)
+                create = next(call for call in calls if call[:3] == ["gh", "pr", "create"])
+                body = create[create.index("--body") + 1]
+                self.assertTrue(body.startswith(template + "\n\n## NFV installation\n\n"))
+                self.assertIn(RELEASE, body)
+                self.assertIn("Leave NFV_RELEASE_SHA unset", body)
+                self.assertIn("--draft", create)
+                self.assertFalse(any("client-check" in call for call in calls))
+                staged = next(call for call in calls if call[:2] == ["git", "add"])
+                self.assertNotIn(path, staged)
+
+    def test_no_default_template_keeps_generic_body_or_requires_manual_selection(self):
+        for templates in ({}, {".github/PULL_REQUEST_TEMPLATE/change.md": "## Change\n"}):
+            with self.subTest(templates=templates):
+                error, calls, _ = self.run_case(templates=templates)
+                self.assertIsNone(error)
+                create = next(call for call in calls if call[:3] == ["gh", "pr", "create"])
+                body = create[create.index("--body") + 1]
+                self.assertIn("Install the NFV prototype", body)
+                self.assertEqual("Manual review required" in body, bool(templates))
+
+    def test_selecting_backend_sets_and_reads_it_without_activating_or_starting_review(self):
+        error, calls, _ = self.run_case(backend="lean")
+        self.assertIsNone(error)
+        self.assertIn(["gh", "variable", "set", "NFV_BACKEND", "--repo", "owner/project",
+                       "--body", "lean"], calls)
+        self.assertIn(["gh", "variable", "get", "NFV_BACKEND", "--repo", "owner/project"], calls)
+        self.assertFalse(any(call[:2] == ["gh", "workflow"] for call in calls))
+        error, calls, _ = self.run_case(backend="lean", wrong_backend_readback=True)
+        self.assertIn("Variable read-back failed: NFV_BACKEND", error)
+        self.assertFalse(any(call[:3] == ["gh", "pr", "create"] for call in calls))
+        error, calls, _ = self.run_case(backend="lean", legacy_backend=True)
+        self.assertIn("does not support --backend", error)
+        self.assertFalse(any(call[:2] == ["git", "commit"] for call in calls))
+
+    def test_explicit_model_preserves_override(self):
+        error, calls, _ = self.run_case(model="claude-opus-5.5")
+        self.assertIsNone(error)
+        self.assertIn(["gh", "variable", "set", "NFV_MODEL", "--repo", "owner/project",
+                       "--body", "claude-opus-5.5"], calls)
+        self.assertNotIn(["gh", "variable", "set", "NFV_MODEL", "--repo", "owner/project",
+                          "--body", "gpt-5.6-sol"], calls)
+
     def test_explicit_organization_billing_needs_no_copilot_pat(self):
         error, calls, output = self.run_case(
             billing="organization", missing_secret=True, expected_billing="organization")
         self.assertIsNone(error)
         self.assertIn("organization billing", output)
         self.assertIn(["gh", "aw", "compile", "nfv-source-context", "nfv-pr-review", "--approve"], calls)
+
+    def test_default_install_rewrites_organization_billed_sources_to_pat(self):
+        error, _, _ = self.run_case(organization_billing=True, expected_billing="pat")
+        self.assertIsNone(error)
+        for path in INSTALL.BILLING_SCOPES:
+            source = (self.last_root / path).read_text(encoding="utf-8")
+            self.assertEqual(INSTALL.workflow_billing(source, path), "pat")
 
     def test_organization_billing_still_requires_org_owner(self):
         error, calls, _ = self.run_case(billing="organization", missing_secret=True, personal_repo=True)
@@ -349,7 +550,7 @@ class InstallerTests(unittest.TestCase):
             "dirty": "checkout has local changes", "wrong_remote": "origin fetch and push URLs",
             "wrong_push": "origin fetch and push URLs", "wrong_branch": "Start from the target default branch",
             "missing_secret": "Missing COPILOT_GITHUB_TOKEN",
-            "behind": "local default branch differs", "wrong_compiler": "Use gh-aw v1.2.2",
+            "behind": "local default branch differs", "wrong_compiler": f"Use gh-aw {INSTALL.COMPILER}",
             "existing_install": "NFV files already exist",
         }
         for option, reason in reasons.items():
@@ -421,7 +622,7 @@ class InstallerTests(unittest.TestCase):
     def test_compiler_is_installed_only_when_absent(self):
         error, calls, _ = self.run_case(missing_extension=True)
         self.assertIsNone(error)
-        self.assertIn(["gh", "extension", "install", "github/gh-aw", "--pin", "v1.2.2"], calls)
+        self.assertIn(["gh", "extension", "install", "github/gh-aw", "--pin", INSTALL.COMPILER], calls)
 
     def test_selected_release_controls_compiler_not_running_installer(self):
         for missing in (False, True):
@@ -459,7 +660,7 @@ class InstallerTests(unittest.TestCase):
         error, _, _ = self.run_case(version_stderr=True)
         self.assertIsNone(error)
         error, calls, _ = self.run_case(version_stderr=True, wrong_compiler=True)
-        self.assertIn("Use gh-aw v1.2.2", error)
+        self.assertIn(f"Use gh-aw {INSTALL.COMPILER}", error)
         self.assertFalse(any(call[:2] == ["git", "switch"] for call in calls))
 
     def test_shared_assets_and_existing_action_pins_are_preserved(self):
@@ -469,7 +670,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((self.last_root / path).read_bytes(), b"Existing asset with 2-hour schedule\r\n")
         entries = json.loads((self.last_root / INSTALL.ACTION_LOCK).read_text())["entries"]
         self.assertEqual(entries["existing@v1"], {"sha": "b" * 40})
-        self.assertIn("github/gh-aw-actions/setup@v1.2.2", entries)
+        self.assertIn(f"github/gh-aw-actions/setup@{INSTALL.COMPILER}", entries)
 
     def test_shared_assets_are_restored_on_compile_failure_or_pin_conflict(self):
         for case, reason in (({"compile_failure": True}, "Compilation rejected"),
@@ -606,8 +807,28 @@ class InstallerTests(unittest.TestCase):
                 self.assertFalse(any(call[:3] == ["gh", "workflow", "enable"] for call in calls))
 
     def test_enable_reports_failed_state_readback(self):
-        error, _, _ = self.run_case(phase="enable", enable_ineffective=True)
-        self.assertIn("NFV enablement was not confirmed", error)
+        for case in ({"enable_ineffective": True}, {"delayed_active": 5},
+                     {"enable_error": True}, {"activation_api_error": True}):
+            with self.subTest(case=case):
+                error, calls, _ = self.run_case(phase="enable", **case)
+                self.assertIn("NFV enablement was not confirmed", error)
+                self.assertIn("Reviewer is confirmed disabled", error)
+                self.assertEqual(self.last_cli.state, "disabled_manually")
+                self.assertEqual(self.last_cli.variables["NFV_RELEASE_SHA"], RELEASE)
+                self.assertEqual(sum(call[:3] == ["gh", "workflow", "disable"] for call in calls), 2)
+                if "delayed_active" in case:
+                    self.assertIn('observed states: ["disabled_manually"', error)
+
+    def test_activation_waits_for_delayed_state_and_reports_failed_rollback(self):
+        error, _, _ = self.run_case(phase="enable", delayed_active=2)
+        self.assertIsNone(error)
+        self.assertEqual(self.last_cli.activation_reads, 3)
+        self.assertEqual(self.last_cli.state, "active")
+        error, _, _ = self.run_case(phase="enable", delayed_active=5, rollback_failure=True)
+        self.assertIn("Safety disablement also failed", error)
+        self.assertIn("Reviewer may still be active", error)
+        self.assertIn("gh workflow disable", error)
+        self.assertEqual(self.last_cli.state, "active")
 
     def test_variable_readback_failure_does_not_publish_or_create_pr(self):
         error, calls, _ = self.run_case(wrong_model_readback=True)

@@ -1,0 +1,70 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+name: Contributor draft policy
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: contributor-draft-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  enforce:
+    if: github.repository == 'microsoft/neuro-formal-verification'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      # Trusted inline code only: never check out or execute PR-head code here.
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const repo = context.repo;
+            const number = context.payload.pull_request.number;
+            const { data: pr } = await github.rest.pulls.get({
+              ...repo, pull_number: number,
+            });
+            if (pr.state !== 'open' || pr.draft) return;
+
+            async function canWrite(username) {
+              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+                ...repo, username,
+              });
+              if (!['admin', 'maintain', 'write', 'triage', 'read', 'none'].includes(data.permission)) {
+                throw new Error('Could not determine repository write permission');
+              }
+              return ['admin', 'maintain', 'write'].includes(data.permission);
+            }
+            if (await canWrite(pr.user.login)) return;
+
+            // Read live stage history so delayed events cannot undo a writer's promotion.
+            const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
+              ...repo, issue_number: number, per_page: 100,
+            });
+            const stage = events.filter(event =>
+              ['ready_for_review', 'converted_to_draft'].includes(event.event)
+            ).at(-1);
+            if (stage?.event === 'ready_for_review' && stage.actor?.login &&
+                await canWrite(stage.actor.login)) return;
+
+            const result = await github.graphql(`
+              mutation($id: ID!) {
+                convertPullRequestToDraft(input: {pullRequestId: $id}) {
+                  pullRequest { isDraft }
+                }
+              }
+            `, { id: pr.node_id });
+            if (result.convertPullRequestToDraft?.pullRequest?.isDraft !== true) {
+              throw new Error('Could not confirm conversion to draft');
+            }
+            await core.summary.addRaw(
+              'Converted to draft: contributors without repository write access must ' +
+              'open draft PRs. A repository writer can mark the PR ready for review. ' +
+              'See CONTRIBUTING.md.'
+            ).write();

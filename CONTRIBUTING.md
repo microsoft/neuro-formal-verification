@@ -31,7 +31,8 @@ reviewer. Read the relevant setup guide:
 - [Paper artifact and experiments](paper/README.md), including [tool setup](paper/SETUP.md).
 - [Prototype reviewer](workflow/README.md) and its [onboarding guide](workflow/ONBOARDING.md).
 
-For development, use Python 3.11 or later. From the repository root:
+For development, use Python 3.11 or later and Node.js 24 or later (for the
+contributor-policy workflow tests). From the repository root:
 
 ```shell
 python -m pip install -e ".[inference]" -e workflow
@@ -49,6 +50,24 @@ Branch from `dev` and target `dev`. Keep changes focused, include relevant tests
 and update the affected user-facing documentation. See [AGENTS.md](AGENTS.md)
 for layout, coding conventions, verifier invariants, and workflow compilation
 instructions.
+
+Contributors without repository **write**, **maintain**, or **admin** access,
+including external AI agents, must open PRs as **drafts** (`gh pr create --draft`)
+and leave them in draft until a repository writer marks them ready for review.
+Organization membership or a previous contribution does not exempt a contributor.
+The repository's contributor-policy workflow converts unauthorized non-draft
+PRs back to drafts on opening, reopening, or marking ready. A writer's latest
+ready-for-review transition authorizes review; a later non-writer transition
+does not.
+
+This is asynchronous enforcement, not a GitHub restriction on PR creation.
+Drafts do not disable all Actions or third-party integrations. NFV separately
+checks author write access (or a writer's ready-for-review event) before reserving
+an attempt or starting either inference session, without waiting for draft
+conversion. It also rejects fork PRs even if a writer marks one ready; writer
+promotion does not enable fork inference. Do not grant agents
+write access merely to submit contributions. This policy applies to this
+repository, not to repositories installing the NFV reviewer.
 
 Add the language-appropriate Microsoft copyright and MIT license header to
 Microsoft-authored source files. Preserve all existing copyright and license
@@ -74,7 +93,7 @@ see [SUPPORT.md](SUPPORT.md) for the project's support expectations.
 ## Before publishing a release
 
 Maintainers must obtain naming clearance, authoring-team permission for included
-code or data from other Microsoft teams, and applicable legal/IP, privacy and
+code or data from other Microsoft teams, and applicable privacy and
 announcement approvals before publication. Keep approval records in the approved
 review system, not in this public repository.
 
@@ -84,6 +103,14 @@ license copies, telemetry opt-outs and the CLA integration, including scanner
 coverage for otherwise skipped file types. Preserve dataset and result bytes;
 record any tooling changes in the manifest without replacing original provenance.
 
-Publish only from a Microsoft organization repository. Promote reviewed `dev`
-changes to `main` by squash merge, not by exposing intermediate development
-commits. Documentation, license notices and passing CI are not release approval.
+Publish only from a Microsoft organization repository. Release a reviewed,
+CI-validated `dev` snapshot through the
+[manual release workflow](workflow/MAINTAINER.md#publish-a-release).
+Preserve intermediate commits with merge commits, never squash merges.
+Documentation, license notices and passing CI are not release approval.
+
+After each published stable release, create a separate self-review
+pin-advancement PR targeting `dev`, following the
+[maintainer handoff](workflow/MAINTAINER.md#advance-self-review-after-each-stable-release).
+Release publication and merging that PR do not change the live runtime variable;
+activation requires the approved post-merge checks and explicit variable update.

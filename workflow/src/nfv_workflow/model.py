@@ -87,7 +87,10 @@ def validate_claim(candidate, bundle, allow_inferred=False, source_span=None):
     if not all(first_line <= n < first_line + len(source["text"].splitlines()) for n in lines):
         raise Abstain("Property anchor missing from captured source")
     quote = candidate["quote"]
-    if allow_inferred and candidate.get("origin") == "source":
+    if allow_inferred and candidate.get("origin") == "base":
+        from .source_context import base_quote
+        base_quote(bundle, candidate)
+    elif allow_inferred and candidate.get("origin") == "source":
         evidence_lines = range(source_span[0], source_span[1] + 1) if source_span else lines
         evidence = "\n".join(source["text"].splitlines()[n - first_line] for n in evidence_lines)
         if (candidate["signal_id"] != f"source:{path}" or not isinstance(quote, str)

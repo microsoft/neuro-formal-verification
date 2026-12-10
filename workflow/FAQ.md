@@ -52,12 +52,18 @@ These placeholders are not a client handoff: substitute literal values, not
 shell variables or the latest NFV branch tip. Say to run them after merge,
 before re-enabling. Leave NFV disabled if pins or read-back cannot be verified.
 
+An `ImportError` for `review_limits` during source capture means the installed
+workflow expects a newer API than its pinned runtime. Budget capture uses the
+legacy entry point for compatibility with older pinned runtimes. Upgrade both
+workflows and the runtime together using [onboarding](ONBOARDING.md#upgrade-an-existing-installation);
+do not change repository policies or rerun inference to diagnose this import failure.
+
 ## Repository permission policies
 
 Keep NFV out of required merge checks/CI aggregators. Preserve unrelated CI and
 approval protections. Infrastructure failures remain visible, including failing checks.
 
-Compare generated **job-level** permissions with CI allowlists. In gh-aw v1.2.2,
+Compare generated **job-level** permissions with CI allowlists. In the PR locks,
 the reviewer's `safe_outputs` and `conclusion` request `issues: write` and
 `pull-requests: write`; `conclusion` also reads checks. Activation requests
 `issues: write` for blocked-compiler reporting. The `nfv_admission` job needs
@@ -67,6 +73,10 @@ issues are disabled in those workers while detection remains enabled.
 Approve any job-specific exceptions and update policy tests/docs, or block setup.
 Do not disable policies, hand-edit locks, grant workflow-wide write access or
 grant inference jobs repository/comment writes.
+The pinned compiler's unused OIDC grants are removed by
+`python workflow/install.py --harden-locks` after compilation (automatic in the
+installer). Do not grant the caller `id-token: write` to work around an invalid
+unhardened reusable lock.
 
 Use `safe-outputs.github-token: ${{ secrets.GITHUB_TOKEN }}` in both workflows,
 not inference tokens or shared `GH_AW_GITHUB_TOKEN`. For safe-output
@@ -148,6 +158,14 @@ For legacy failures without either record, a write-access maintainer may post
 with verified values, then the run link/reason. Exclude runs that never started a review.
 
 ## Why is there no review or report?
+
+If the daily AI-credit guard blocks either required session, the workflow fails
+with **NFV review was not performed**, not a successful review. Activation's
+summary separates recorded AIC from conservative estimates for unresolved usage;
+neither is provider billing. Keep the guard and spending limits unchanged.
+Main-session budget blocks do not reserve an automatic attempt; a source-context
+block occurs after admission and retains the reservation. Intentional
+ineligible/no-applicable-code skips remain distinct.
 
 Check enablement, `NFV_RELEASE_SHA`, `NFV_MODEL`, source eligibility, approval and
 admission comments. Installation PRs remain inert. See [report behavior](README.md).

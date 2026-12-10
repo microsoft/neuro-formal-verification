@@ -19,11 +19,11 @@ from nfv_workflow.general import Limits, run, select_properties, validate_verifi
 from nfv_workflow.github import Abstain
 from nfv_workflow.outcomes import EXHAUSTED, INVALID, OUTCOMES, REFUTED, VERIFIED
 from nfv_workflow.outcomes import InferenceFailure, ResourcesExhausted
-from nfv_workflow.publish import dafny_block, render, text
+from nfv_workflow.publish import comment, dafny_block, render, text
 from nfv_workflow.repository_context import context_input, enrich, sanitize_manifest, validate_manifest
 from nfv_workflow.general_gates import BACKEND, SRC, clauses, validate_translation, with_postconditions
 from nfv_workflow.source_context import function_catalog, quoted_context, scoped_context
-from test_general import Chat, FailingVerifier, fixture
+from test_general import Chat, FailingVerifier, fixture, refutation_limits
 
 
 def success():
@@ -60,7 +60,7 @@ class AnalysisTests(unittest.TestCase):
     def execute(self, responses, verifier):
         self.chat = Chat(responses)
         return asyncio.run(run(self.bundle, [self.claim], self.directory,
-                               self.chat, Limits(proof_rounds=0), verifier))
+                               self.chat, refutation_limits(proof_rounds=0), verifier))
 
     def test_positive_proof_needs_no_witness_and_binds_public_evidence(self):
         self.translation.pop("witness")
@@ -109,7 +109,7 @@ class AnalysisTests(unittest.TestCase):
         with self.assertRaisesRegex(Abstain, "incomplete"):
             render(partial, self.bundle, "https://github.com/local/synthetic/actions/runs/123")
 
-    def test_infrastructure_failure_stops_review_without_false_completion(self):
+    def test_infrastructure_failures_settle_all_properties_without_formal_verdicts(self):
         from nfv_workflow.general import ToolFailure
         second = {**self.claim, "property": "The result is at least n."}
         for error in (InferenceFailure("Provider HTTP 403"), ToolFailure("Dafny unavailable")):
@@ -119,13 +119,15 @@ class AnalysisTests(unittest.TestCase):
                     redirect_stdout(progress):
                 report = asyncio.run(run(self.bundle, [self.claim, second], self.directory,
                                          None, Limits(), Verifier()))
-            analyze.assert_awaited_once()
-            self.assertIs(report["completed"], False)
-            self.assertEqual(report["errors"], [str(error)])
-            self.assertEqual(len(report["properties"]), 1)
-            self.assertEqual(progress.getvalue(), "")
+            self.assertEqual(analyze.await_count, 2)
+            self.assertIs(report["completed"], True)
+            self.assertEqual(report["errors"], [str(error), str(error)])
+            self.assertEqual(report["properties"], [])
+            self.assertEqual(len(report["infrastructure_failures"]), 2)
+            events = [json.loads(line) for line in progress.getvalue().splitlines()]
+            self.assertEqual([event["status"] for event in events], ["infrastructure failure"] * 2)
             self.assertEqual(json.loads((self.directory / "report.json").read_text()), report)
-            with self.assertRaisesRegex(Abstain, "incomplete"):
+            with self.assertRaisesRegex(Abstain, "infrastructure errors"):
                 render(report, self.bundle, "https://github.com/local/synthetic/actions/runs/123")
 
     def test_model_timeout_is_not_an_infrastructure_failure(self):
@@ -234,6 +236,38 @@ class AnalysisTests(unittest.TestCase):
         body = render(report, self.bundle, url)
         self.assertLessEqual(len(body), 60000)
         self.assertNotIn(padding, body)
+        self.assertIn("full Dafny", body)
+
+    def test_pr_summary_keeps_all_outcomes_and_original_property_numbers_visible(self):
+        positive = self.execute([self.translation], Verifier(positive=True))
+        self.claim["property"] = "The result equals the nonnegative input."
+        report = self.execute([self.translation], Verifier())
+        report["properties"] = positive["properties"] + report["properties"] + [
+            {"id": "timeout", "property": "Long property " * 40, "status": EXHAUSTED},
+            {"id": "invalid", "property": "Unsafe </details>\n# heading | column", "status": INVALID},
+        ]
+        report["verified"] = positive["verified"]
+        before = copy.deepcopy(report)
+        body = comment(report, self.bundle, "https://github.com/local/synthetic/actions/runs/123", 4)
+        visible, details = body.split("<details><summary>Full report:", 1)
+        self.assertLess(visible.index("| P2 | refuted |"), visible.index("| P1 | verified |"))
+        self.assertIn(f"| P3 | {EXHAUSTED} |", visible)
+        self.assertIn(f"| P4 | {INVALID} | Unsafe &lt;/details&gt; \\# heading \\| column |", visible)
+        self.assertNotIn("Long property " * 40, visible)
+        self.assertIn(text("Long property " * 40), details)
+        self.assertIn("<summary>Verification details</summary>", details)
+        self.assertEqual(report, before)
+
+    def test_pr_comment_compaction_includes_visible_summary_in_size_budget(self):
+        report = self.execute([self.translation], Verifier())
+        url = "https://github.com/local/synthetic/actions/runs/123"
+        padding = "x" * (60000 - len(render(report, self.bundle, url)) - 3)
+        self.translation["model"] += "//" + padding + "\n"
+        report = self.execute([self.translation], Verifier())
+        body = comment(report, self.bundle, url, 1)
+        self.assertLessEqual(len(body), 60000)
+        self.assertNotIn(padding, body)
+        self.assertIn("| P1 | refuted |", body)
         self.assertIn("full Dafny", body)
 
     def test_link_heavy_model_compacts_without_changing_accepted_evidence(self):
@@ -392,13 +426,55 @@ class AnalysisTests(unittest.TestCase):
                "quote": "int f(int n) {"}
         claim = select_properties([raw], self.bundle)[0]
         self.assertEqual(claim["lines"], [4])
+        self.assertEqual(claim["source_quote"], {"path": path, "lines": [1], "text": "int f(int n) {"})
         self.assertEqual(scoped_context(self.bundle, claim)["source_scope"]["function"], "f")
         self.assertEqual(select_properties([claim], self.bundle)[0], claim)
+        from nfv_workflow.general import validate_selected_claim
+        import hashlib
+        old_identity = {key: value for key, value in claim.items() if key not in ("id", "source_quote")}
+        self.assertEqual(claim["id"], hashlib.sha256(
+            json.dumps(old_identity, sort_keys=True).encode()).hexdigest()[:20])
+        legacy = {key: value for key, value in claim.items() if key != "source_quote"}
+        validate_selected_claim(legacy, self.bundle)
+        tampered = {**claim, "source_quote": {**claim["source_quote"], "lines": [1525]}}
+        with self.assertRaisesRegex(Abstain, "captured source quote changed"):
+            validate_selected_claim(tampered, self.bundle)
         with self.assertRaises(Abstain):
             select_properties([{**raw, "quote": "return n;"}], self.bundle)
         self.bundle["sources"][path]["text"] += "// different snapshot\n"
         with self.assertRaises(Abstain):
             select_properties([raw], self.bundle)
+
+    def test_source_quote_location_is_derived_separately_from_changed_anchor(self):
+        path = self.claim["path"]
+        record = self.bundle["sources"][path]
+        record["line_start"] = 1450
+        record["text"] = ("fn process() {\n    for _ in 0..MAX_VEC {\n        step();\n    }\n"
+                          "    self.load_program(loader, argv_vec, envp_vec, None)\n}\n")
+        path = "src/process.rs"
+        self.bundle["sources"] = {path: record}
+        self.bundle["changed"] = {path: [1454]}
+        fn = function_catalog(self.bundle)["functions"][0]
+        raw = {"function_id": fn["id"], "origin": "source", "signal_id": "source:" + path,
+               "quote": "for _ in 0..MAX_VEC {", "property": "The input vectors remain bounded.",
+               "lines": [1525], "source_quote": {"path": path, "lines": [1525]}}
+        claim = select_properties([raw], self.bundle)[0]
+        self.assertEqual(claim["lines"], [1454])
+        self.assertEqual(claim["source_quote"],
+                         {"path": path, "lines": [1451], "text": "for _ in 0..MAX_VEC {"})
+        self.assertEqual(select_properties([claim], self.bundle)[0], claim)
+        with self.assertRaisesRegex(Abstain, "exact captured-source quote"):
+            select_properties([{**raw, "quote": "for _ in 0..OTHER {"}], self.bundle)
+
+    def test_repeated_source_quote_requires_more_context_not_a_guessed_location(self):
+        path = self.claim["path"]
+        self.bundle["sources"][path]["text"] = "int f() {\n step();\n step();\n return 1;\n}\n"
+        fn = function_catalog(self.bundle)["functions"][0]
+        raw = {**self.claim, "function_id": fn["id"], "origin": "source",
+               "signal_id": "source:" + path, "quote": "step();"}
+        rejected = []
+        self.assertEqual(select_properties([raw], self.bundle, rejected=rejected), [])
+        self.assertIn("include more surrounding source", rejected[0]["diagnostic"])
 
     def test_draft_goal_syntax_is_corrected_before_the_first_typed_model_is_frozen(self):
         initial = copy.deepcopy(self.translation)
@@ -462,13 +538,15 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn("6 syntax repairs", report["failures"][0]["diagnostic"])
         self.assertEqual(len(self.chat.prompts), 7)
 
-    def test_unrelated_backend_crashes_still_interrupt_the_audit(self):
+    def test_backend_crashes_are_terminal_infrastructure_failures_not_formal_outcomes(self):
         class BackendFailure(Verifier):
             def __call__(self, source, directory):
                 return {"outcome": "tool_error", "exit_code": 134, "mode": "unbounded",
                         "stderr": "Unhandled exception. System.OutOfMemoryException"}
         report = self.execute([self.translation], BackendFailure())
-        self.assertFalse(report["completed"], report)
+        self.assertTrue(report["completed"], report)
+        self.assertEqual(report["properties"], [])
+        self.assertEqual(report["infrastructure_failures"][0]["kind"], "verifier")
         self.assertFalse(report["verified"])
         self.assertFalse(report["findings"])
         self.assertIn("OutOfMemoryException", report["errors"][0])
@@ -535,7 +613,7 @@ class AnalysisTests(unittest.TestCase):
         progress = io.StringIO()
         with redirect_stdout(progress):
             report = asyncio.run(run(self.bundle, [self.claim, second], self.directory,
-                                     chat, Limits(proof_rounds=0), ComponentVerifier()))
+                                     chat, refutation_limits(proof_rounds=0), ComponentVerifier()))
         self.assertEqual([row["status"] for row in report["properties"]], [REFUTED, VERIFIED], report)
         self.assertEqual(len({row["id"] for row in report["properties"]}), 2)
         self.assertEqual(len(chat.prompts), 2)
@@ -608,7 +686,7 @@ class AnalysisTests(unittest.TestCase):
                     draft["original_ensures"] = goals
                     chat = Chat([draft])
                     report = asyncio.run(run(bundle, [claim], self.directory,
-                                             chat, Limits(), Dafny(30)))
+                                             chat, refutation_limits(), Dafny(30)))
                     self.assertEqual(len(report["properties"]), 1)
                     self.assertEqual(report["properties"][0]["status"], expected, report)
                     evidence = (report["verified"] if expected == VERIFIED else report["findings"])[0]

@@ -7,6 +7,8 @@ Licensed under the MIT License. -->
 
 Read the blog: [Neuro-Formal Code Review: Can Proofs Help Enforce Intent at Scale?](https://risemsr.github.io/blog/2026-11-18-neuro-formal-code-review/).
 
+### 🏆 [NFV-microbench LEADERBOARD](https://microsoft.github.io/neuro-formal-verification/)
+
 Neuro-Formal Verification (NFV) is a set of techniques to answer questions about code with high
 empirical accuracy and proof-based verdicts (verification as well as refutation)
 by combining neuro-symbolic agents that translate intent, code and environment
@@ -24,9 +26,9 @@ This repository provides two artefacts:
   [intent formalization](https://arxiv.org/abs/2603.17150), turning informal intent
   into checkable properties, drawing on research that uses semantic quality
   metrics to assess formalizations, and (b) neuro-formal verification, seeking proofs or
-  counterexamples in translated models. Built with GitHub Agentic Workflows.
-  See the [neuro-formal code reviewer guide](workflow/README.md) and
-  [setup](workflow/ONBOARDING.md).
+  counterexamples in translated models. Run it with GitHub Agentic Workflows
+  or a local Docker-backed coding-agent skill.
+  See the [neuro-formal code reviewer guide](workflow/README.md).
 
 As described in the [paper](https://arxiv.org/html/2608.21516#S1.SS1), the NFV
 framework spans a spectrum from purely neural translation of intent, code and
@@ -52,6 +54,37 @@ not automatically a confirmed source-code bug. Failure to refute is not a proof
 of correctness.
 Verification likewise applies to the translated model under its assumptions,
 not automatically to the source code.
+
+## Review a PR
+
+| How to use NFV | Get started |
+|---|---|
+| **AW-based:** automatic reviews in GitHub Actions, with an evidence-linked PR comment | [AW reviewer setup](workflow/README.md#aw-based-review) |
+| **Docker-based:** ask your coding agent to review a PR locally, without AW or Actions; retrieve a local Markdown report | [Docker skill setup and PR review](workflow/README.md#docker-based-review) |
+
+Both use the same reviewer engine for intent/property extraction, verification
+and witnessed refutation. Docker review does not install a workflow in the
+target repository or publish results automatically.
+
+## Verification backends
+
+The PR reviewer supports **Dafny (default)** and **Lean**. For AW, choose either
+during [setup](workflow/ONBOARDING.md) or through the repository variable
+`NFV_BACKEND`; the installed workflow provisions the selected verifier
+automatically. For Docker review, select `--backend dafny` or `--backend lean`;
+the dependency image includes both toolchains.
+
+| Backend | Verifier | Proof checking |
+|---|---|---|
+| `dafny` (default) | Dafny 4.11.0 / Z3 4.12.1 | SMT-based verification |
+| `lean` | Lean 4.19.0 / bundled Std | Kernel-checked proofs with axiom inspection |
+
+Both verify the complete property first, then try witnessed refutation on the
+same frozen model if verification is inconclusive. Neither silently falls back
+to the other or treats proof failure as correctness. See the
+[reviewer guide](workflow/README.md#choose-a-review-backend) for capabilities and
+limitations. For research reproduction with the core runner, see the
+[paper artifact](paper/README.md).
 
 ## Citation
 

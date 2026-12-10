@@ -13,11 +13,11 @@ benchmark runs spend credits and require explicit authorization.
 
 | Path | Purpose |
 |---|---|
-| `nfv/` | Core implementation: agents, Dafny/CBMC backends, shared config and Copilot client |
+| `nfv/` | Core implementation: agents, Dafny/CBMC/Lean backends, shared config and Copilot client |
 | `paper/` | Paper artifact (arXiv:2608.21516): dataset, retained results, smoke replay |
 | `paper/data/nl2post_safe.json` | Main dataset; `paper/results/*.jsonl` are the retained paper runs, indexed by `paper/manifest.json` and `paper/provenance/` |
 | `tests/` | Core and artifact tests |
-| `workflow/` | `nfv-workflow` package: PR collection, Dafny refutation pipeline, publication |
+| `workflow/` | `nfv-workflow` package: PR collection, Dafny/Lean review pipeline, publication |
 | `workflow/aw.yml` | gh-aw package manifest that installs the PR reviewer |
 | `.github/workflows/nfv-pr-review.md` | The NFV PR reviewer agentic workflow (source) and its `.lock.yml` |
 | `.github/skills/nfv-pr-review/SKILL.md` | Agent skill to bootstrap, test and troubleshoot the PR reviewer in a repository |
@@ -26,7 +26,7 @@ benchmark runs spend credits and require explicit authorization.
 ## Build and test
 
 ```
-python -m pip install -e ".[inference]" -e ./workflow
+python -m pip install -e ".[inference]" -e "./workflow[local]"
 python -m unittest discover -s tests
 python -m unittest discover -s workflow/tests        # ~3 min; -p test_workflow.py for a fast subset
 python -m paper.smoke --timeout 60                  # replays saved verdicts, no inference
@@ -42,6 +42,14 @@ Tests needing Dafny skip when it is absent. CI pins Dafny 4.11.0 (SHA-256
 `a46a9ff7…`) and its bundled Z3 4.12.1; `NFV_DAFNY_PATH` and `NFV_Z3_PATH`
 override discovery (`nfv/shared/config.py`). Workflow tests write scratch files
 under `workflow/tests/.general-scratch/`; never commit them.
+Core Lean tests use Lean 4.19.0, discovered on `PATH` or via `NFV_LEAN_PATH`.
+Lean translations contain definitions and `nfv_goal : Prop` without proof
+holes. Freeze the entire model, not just provenance-tagged lines; append only
+a separate proof of the whole goal or its negation, and inspect its kernel
+axiom dependencies. Do not route Lean through the Dafny-specific repair or
+refutation transformations. The PR reviewer selects Dafny (default) or Lean.
+Manual benchmark dispatch defaults to Dafny; nightly sweeps cover both backends
+with `gpt-5.6-sol` and 206 entries each.
 
 ## Invariants
 
@@ -56,6 +64,11 @@ under `workflow/tests/.general-scratch/`; never commit them.
 - Bind new proposals to trusted, snapshot-bound function IDs; derive changed
   anchors in code. Source-inferred quotes may come from anywhere in the selected
   captured function. Preserve immutable cross-file source-context capture.
+  Patch extraction derives preservation properties from captured pre-patch base
+  source, never substitutes head code for missing base evidence, and checks both
+  preservation and bug-fix properties on the patched head. Base quotes are
+  specification provenance, not assumptions or a base/head equivalence proof.
+  Record ungrounded categories and ambiguous function pairings as coverage gaps.
   Retain draft formalizations and diagnostics, then freeze the first fully
   validated, type-checked model before proof or refutation. Keep each conjectured
   property whole; never decompose it into atomic propositions or child checks.
@@ -64,6 +77,15 @@ under `workflow/tests/.general-scratch/`; never commit them.
   Never drop an obligation. Preserve implication, disjunction and quantifier
   grouping. Progress counts the fixed whole review,
   not subchecks of one property.
+  Lean reviews construct the quantified goal and input domain mechanically from
+  recorded value parameters, complete property clauses and explicit assumptions.
+  Freeze all definitions after model validation and type checking, then append
+  tactic-only proofs with kernel-axiom inspection. Verification also requires a
+  nonempty-domain proof; refutation requires both the whole negation and a
+  concrete feasible, violating witness proof. Never use Dafny surgery/repairs
+  for Lean. All Lean assumptions remain frozen. Both backends use the shared
+  `NFV_SIMPLIFY_REFUTATIONS` and `NFV_CHECK_FIXES` flags for optional follow-ups;
+  Lean checks separate tactic-only kernel proofs, never Dafny transformations.
   After acceptance, optional refutation follow-ups may separately prove a
   shorter display projection and an entry-body repair of the complete property.
   They never replace or split the accepted property, weaken its domain/helpers,
@@ -128,14 +150,21 @@ under `workflow/tests/.general-scratch/`; never commit them.
   generated NFV reports or claim historical backlinks have been erased.
 - Only the workflow analysis entrypoint and `nfv-workflow evaluate` decide acceptance; agents never edit,
   summarize or add to generated report text.
-- Limits: at most 10 intended properties per PR, 6 syntax repairs and 10
-  annotation-only proof repairs per property.
+- Default limits: at most 10 intended properties per PR, 6 draft repairs,
+  5 positive-proof repairs and 5 witness slots sharing 10
+  refutation repairs per property (Dafny annotations or Lean tactics). Split refutation rounds
+  evenly, assigning remainders to earlier slots; keep each witness fixed within
+  its proof repairs and restart proof annotations/tactics for the next witness.
+  Reviewer backends share one `Limits` configuration, optionally controlled by
+  `NFV_REVIEW_BUDGETS`. Dafny repairs annotations; Lean repairs tactics. Lean's
+  domain/witness evidence shares its corresponding stage budget. Freeze resolved
+  limits in run metadata; never reread live settings during proof search.
 - Do not modify the dataset or retained results in `paper/data` and
   `paper/results`; they are checksum-pinned and marked `-text` in
   `.gitattributes`. Public docs must not reveal private provenance; keep model
   configuration generic.
 - The general (workflow) path translates C, C++, Java, C#, Go, JavaScript,
-  TypeScript, Python and Rust to **Dafny only**; CBMC is used only by the paper
+  TypeScript, Python and Rust to **Dafny or Lean**; CBMC is used only by the paper
   artifact.
 - Translation rules (`workflow/src/nfv_workflow/general_prompt.txt`,
   `general_gates.py`): every Dafny computation line carries one or more preceding
@@ -168,6 +197,17 @@ under `workflow/tests/.general-scratch/`; never commit them.
   [release selection](workflow/ONBOARDING.md#select-a-release); resolve the exact
   tag once to a full commit SHA, show version/SHA and pass that SHA explicitly
   to older installers. Never silently substitute a development/default-branch tip.
+- After every published stable NFV release, create a separate `dev`-targeted
+  self-review pin-advancement PR (or update an existing matching PR), following
+  [the maintainer handoff](workflow/MAINTAINER.md#advance-self-review-after-each-stable-release).
+  Check releases, the live `NFV_RELEASE_SHA` and open PRs first; record the
+  resolved stable tag/SHA and exact post-merge set/read-back commands for
+  `microsoft/neuro-formal-verification`. Keep feature work and client upgrades
+  independent. Merging documentation does not update repository variables;
+  preparation does not authorize live changes, activation or inference.
+  Preserve model/backend/billing settings and budgets. If no qualifying stable
+  release exists, report that prerequisite; never pin a branch tip or publish
+  a release merely to unblock the PR.
 - Client bootstrap: never run NFV against its own initial installation PR or
   require an NFV check for it. Keep that PR draft until both source/compiled
   inference gates are verified and `NFV_RELEASE_SHA` is confirmed unset; leave
@@ -181,7 +221,10 @@ under `workflow/tests/.general-scratch/`; never commit them.
 - Edit either `.github/workflows/nfv-pr-review.md` or `nfv-source-context.md`,
   then recompile the affected workflow and commit both the
   `.md` and `.lock.yml`, plus `.github/aw/actions-lock.json` if it changes:
-  `gh aw compile nfv-pr-review --approve` (locks are built with gh aw v1.2.2).
+  `gh aw compile nfv-source-context nfv-pr-review --approve`, then
+  `python workflow/install.py --harden-locks`. PR locks use pinned gh-aw v1.4.5;
+  the hardener checks and removes unused OIDC grants rather than broadening the
+  reusable caller's permissions. The independent benchmark lock stays on v1.2.2.
 - Reviews start on non-draft `opened` and `ready_for_review` events targeting any
   branch in the onboarded repository from same-repository branches only.
   Fork PRs are skipped before admission or inference. The `pull_request`
@@ -200,7 +243,7 @@ under `workflow/tests/.general-scratch/`; never commit them.
   merge. Completed reports still post after merge and identify the saved source,
   not later revisions. Preserve the strict default collector CLI.
 - Flow: the reusable source-context AW session completes first. Trusted
-  pre-agent `steps:` install the pinned release, Dafny and the plugin, collect
+  pre-agent `steps:` install the pinned release, selected verifier and the plugin, collect
   the immutable PR bundle. A deterministic custom SDK driver then runs
   tool-free extraction and the complete foreground analysis inside the AWF sandbox,
   using the inference proxy without exposing real credentials.
@@ -216,7 +259,8 @@ under `workflow/tests/.general-scratch/`; never commit them.
   `completed: false` until analysis finishes and cannot be published. Retain
   completed or interrupted evidence in the separate `nfv-evidence` artifact.
 - Configuration: repository variables `NFV_RELEASE_SHA` (40-hex commit of this
-  repo) and `NFV_MODEL`; default PAT billing requires `COPILOT_GITHUB_TOKEN`.
+  repo), `NFV_MODEL` and optional `NFV_BACKEND` (`dafny` default, or `lean`);
+  default PAT billing requires `COPILOT_GITHUB_TOKEN`.
   Installer `--billing organization` is explicit opt-in for organization-owned
   targets with the CLI-billing policy enabled; it sets all three
   `copilot-requests` permissions to `write` instead of `none`, without PAT
@@ -256,7 +300,7 @@ under `workflow/tests/.general-scratch/`; never commit them.
 - The firewall blocks the Copilot SDK's CLI download inside an agent sandbox.
   The SDK engine provisions and supervises its trusted CLI sidecar. NFV connects
   through `COPILOT_SDK_URI` with its per-run connection token instead of starting
-  another CLI. The Node driver supervises NFV's installed Python environment
+  another CLI. The Python driver supervises NFV's installed Python environment
   without replacing its pinned SDK.
 - Nested SDK sessions require explicit provider configuration; do not rely on
   `COPILOT_PROVIDER_*` environment variables alone. Pass
@@ -274,12 +318,19 @@ under `workflow/tests/.general-scratch/`; never commit them.
 ## Conventions
 
 - Develop on `dev`, or use feature branches/PRs targeting `dev`.
+- Preserve intermediate commits when merging pull requests, including releases
+  from `dev` to `main`. Use merge commits; do not squash-merge.
+- When merging a PR that resolves an issue, ensure that issue is closed after
+  the merge. Close it explicitly if GitHub does not close it automatically.
 - Do not commit personal or local files: `prompts.txt`, `.vscode/`,
   `.github/skills/agentic-workflows/` (from `gh aw init`), `.nfv-work/`, `.nfv-scratch/`.
 - Keep docs concise and user-facing: describe the current behaviour, with no
   iteration or changelog wording. Call the workflow a prototype implementation.
   Use review/reviewer terminology for the workflow and model-validation/check
   terminology for its integrity gates.
+  Present Dafny and Lean together in user-facing READMEs, not as a Lean addendum.
+  Keep development-run logs in Actions artifacts or ignored local storage;
+  preserve the published paper artifact separately.
 - `.gitattributes` enforces LF; on Windows write files with `\n` newlines.
 - Run the relevant tests before pushing; update `workflow/README.md` and the
   workflow template tests (`TemplateTests`) when workflow behaviour changes.

@@ -1,6 +1,6 @@
 ---
 name: nfv-pr-review
-description: Bootstrap, configure, test, upgrade or troubleshoot the NFV PR reviewer agentic workflow (neuro-formal verification of pull requests with Dafny) in a GitHub repository. Use when asked to install or set up NFV PR review, run NFV on a PR, or debug an NFV PR reviewer run.
+description: Bootstrap, configure, test, upgrade or troubleshoot the NFV PR reviewer agentic workflow (neuro-formal verification of pull requests with Dafny or Lean) in a GitHub repository. Use when asked to install or set up NFV PR review, run NFV on a PR, or debug an NFV PR reviewer run.
 ---
 
 <!-- Copyright (c) Microsoft Corporation.
@@ -11,9 +11,18 @@ Licensed under the MIT License. -->
 The NFV PR reviewer is a prototype GitHub Agentic Workflow (gh-aw). For each
 non-draft PR it extracts up to ten intended properties from the PR description,
 conversation comments and commit messages. It translates the changed code to
-Dafny and tries to refute each property. It then posts one PR comment: either
+Dafny (default) or Lean and verifies each property before trying refutation on
+the same frozen whole model. It then posts one PR comment: either
 conditional model refutations, or the formalized intents and why none was
 refuted. Findings are **conditional MODEL refutations, never confirmed bugs**.
+
+Property extraction defaults to `NFV_REVIEW_MODE=auto`: corrective intent selects
+patch review, while `patch` and `general` force or disable it. Patch reviews gather
+bug-fix obligations from intent and preservation obligations from immutable
+pre-patch source, then check both on the patched code with unchanged Dafny/Lean
+gates. Missing base context or ungrounded categories are explicit coverage gaps
+in `extraction.json`, not verified behavior. See
+[patch-aware extraction](../../../workflow/README.md#patch-aware-property-extraction).
 
 The source is `.github/workflows/nfv-pr-review.md` in
 `microsoft/neuro-formal-verification`. The gh-aw package is `workflow/aw.yml`.
@@ -42,6 +51,17 @@ its setup and verification checks. If this skill was copied, retrieve
 `workflow/ONBOARDING.md` from the trusted NFV release. Do not maintain a separate
 installation procedure here.
 
+Choose `dafny` (default) or `lean` through the installer's `--backend` option
+and repository variable `NFV_BACKEND`, using a stable release that supports it.
+Preserve the selection on upgrades. Trusted setup installs the selected pinned
+verifier. Lean uses 4.19.0 and bundled Std only, with whole-model freezing,
+kernel/axiom-checked proofs, and separate domain/witness evidence. Its assumptions
+stay frozen. Both backends support separately checked simplification and
+candidate-fix follow-ups through the shared `NFV_SIMPLIFY_REFUTATIONS` and
+`NFV_CHECK_FIXES` flags; Lean uses native kernel-checked tactic proofs.
+Never silently fall back to Dafny; unsupported source semantics must fail model
+validation. No paid inference or pilot is authorized merely by choosing a backend.
+
 Confirm the target repository. Use `gpt-5.6-sol` unless the user approves another
 model; confirm the account has access. Follow the onboarding guide's
 [release selection](../../../workflow/ONBOARDING.md#select-a-release): default
@@ -60,8 +80,12 @@ Guide the user through secure token entry; never receive or display token values
 Create the installation branch, commit and push it, and open a **draft PR**.
 Use the selected release's `workflow/install.py` `COMPILER` pin and compile both
 workflows; do not substitute the development compiler for an older release.
+Apply that release's documented post-compilation policy too. Releases using
+gh-aw v1.4.5 require `python workflow/install.py --harden-locks` after compilation;
+the installer does this automatically. Never broaden caller permissions to
+accommodate the compiler's unused OIDC grants.
 
-Read back `NFV_MODEL`, both installed package pins, required
+Read back `NFV_MODEL`, `NFV_BACKEND` (unset means `dafny`), both installed package pins, required
 secret names, all three billing permissions and workflow state. Report observed
 values, not just commands run; secret-name presence does not prove validity or
 model access.
@@ -97,13 +121,14 @@ re-enabling.
 
 Read the `agent` job log, then download the `agent` artifact
 (`gh run download <id> -n agent`). `sandbox/agent/logs/process-*.log` holds full
-tool outputs, and `nfv-evidence/` holds the bundle, proposals, Dafny models and
+tool outputs, and `nfv-evidence/` holds the bundle, proposals, native Dafny/Lean models and
 `report.json`. The agent job can succeed even when the review did not run;
 look for `missing_tool` safe outputs.
 
 | Symptom | Cause and fix |
 |---|---|
 | Both inference sessions skipped | Check the release gate, draft/fork eligibility, workflows in the target branch/merge ref and existing admission/report comments. Repeated readiness events do not retry an admitted PR. |
+| Daily AI-credit guard blocked review | The review was not performed. Check activation's recorded usage and conservative estimates, which are not provider billing. Keep the guard and existing limits. Main-session blocks fail before reserving an attempt; source-context blocks retain the existing reservation. Older green runs may still have skipped both agents; upgrade rather than treating green as completion. |
 | `status: superseded` | The default strict collector detected an obsolete snapshot. Installed collectors must use `--event-snapshot`; do not fabricate a completed review or delete a reservation to retry. |
 | Activation fails on secrets | PAT billing requires `COPILOT_GITHUB_TOKEN`; organization billing needs an organization-owned target and the approved billing policy. Neither mode needs a release credential. |
 | Organization inference is denied | Confirm an organization-owned target, the organization CLI-billing policy, allowed model and all three `copilot-requests: write` entries. Do not silently fall back to a PAT. |

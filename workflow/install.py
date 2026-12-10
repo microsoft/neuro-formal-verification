@@ -13,12 +13,13 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from urllib.parse import quote
 
 
 PACKAGE = "microsoft/neuro-formal-verification"
 WORKFLOW = "nfv-pr-review.lock.yml"
-COMPILER = "v1.2.2"
+COMPILER = "v1.4.5"
 WORKFLOW_FILES = (
     ".github/workflows/nfv-source-context.md",
     ".github/workflows/nfv-source-context.lock.yml",
@@ -41,6 +42,46 @@ ACTIVATION_GATE = "vars.NFV_RELEASE_SHA != ''"
 
 class InstallError(ValueError):
     pass
+
+
+def harden_workflow_lock(source, authored):
+    """Narrow v1.4.5's unused activation/conclusion OIDC permissions."""
+    metadata = re.search(r"(?m)^# gh-aw-metadata: (.+)$", source)
+    manifest = re.search(r"(?m)^# gh-aw-manifest: (.+)$", source)
+    if (not metadata or json.loads(metadata[1]).get("compiler_version") != "v1.4.5"
+            or not manifest or json.loads(manifest[1]).get("admission") is not False):
+        raise InstallError("Lock hardening requires gh-aw v1.4.5 with admission disabled.")
+    frontmatter = authored.split("\n---\n", 1)[0]
+    if re.search(r"(?mi)^\s*(?:id-token|admission|observability|connectors|experiments|github-app|workload-identity):",
+                 frontmatter):
+        raise InstallError("Authored identity features require permission review; no lock was hardened.")
+    jobs = re.split(r"(?m)(?=^  [A-Za-z_][A-Za-z_0-9-]*:\n)", source)
+    if [block.split(":\n", 1)[0].strip() for block in jobs
+            if block.startswith(("  activation:\n", "  conclusion:\n"))] != ["activation", "conclusion"]:
+        raise InstallError("Unexpected activation/conclusion layout; no lock was hardened.")
+    for index, block in enumerate(jobs):
+        if block.startswith(("  activation:\n", "  conclusion:\n")):
+            block, count = re.subn(r"(?m)^      id-token: write(?:[ \t]+#[^\n]*)?\n", "", block)
+            if count > 1:
+                raise InstallError("Unexpected OIDC permissions; no lock was hardened.")
+            jobs[index] = block
+    source = "".join(jobs)
+    inspected = re.sub(r"--exclude-env ACTIONS_ID_TOKEN_REQUEST_(?:TOKEN|URL)\b", "", source)
+    if re.search(r"(?i)id-token:|getIDToken|ACTIONS_ID_TOKEN|[a-z_]+oidc[a-z_]*\.|conclusion_admission\.cjs",
+                 inspected):
+        raise InstallError("Workflow requires OIDC or has an unknown permission layout; no lock was hardened.")
+    return source
+
+
+def harden_workflow_locks(root):
+    locks = [root / path for path in WORKFLOW_FILES if path.endswith(".lock.yml")]
+    hardened = [
+        (path, harden_workflow_lock(path.read_text(encoding="utf-8"),
+                                   path.with_name(path.name.replace(".lock.yml", ".md")).read_text(encoding="utf-8")))
+        for path in locks
+    ]
+    for path, source in hardened:
+        path.write_text(source, encoding="utf-8", newline="\n")
 
 
 def workflow_billing(source, path):
@@ -70,8 +111,12 @@ def configure_copilot_permissions(source, path, billing):
 
 def options(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repository", required=True, metavar="OWNER/REPO")
+    parser.add_argument("--repository", metavar="OWNER/REPO")
+    parser.add_argument("--harden-locks", action="store_true",
+                        help="Apply NFV's checked, no-OIDC policy to both compiled locks in this checkout; no API writes")
     parser.add_argument("--model", help="Approved Copilot model ID (installation default: gpt-5.6-sol)")
+    parser.add_argument("--backend", choices=("dafny", "lean"),
+                        help="Review verifier (unset repository variable defaults to dafny)")
     parser.add_argument("--billing", choices=("pat", "organization"),
                         help="Inference billing (installation default: pat; organization requires an enabled org policy)")
     selection = parser.add_mutually_exclusive_group()
@@ -83,11 +128,17 @@ def options(argv=None):
     phase.add_argument("--enable-after-merge", action="store_true", help="Enable NFV after the installation PR merges")
     parser.add_argument("--pull-request", type=int, help="Installation PR number for either follow-up phase")
     args = parser.parse_args(argv)
+    if args.harden_locks:
+        if any(value for name, value in vars(args).items() if name != "harden_locks"):
+            parser.error("--harden-locks cannot be combined with installation options")
+        return args
+    if args.repository is None:
+        parser.error("--repository is required for installation")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository):
         parser.error("--repository must be OWNER/REPO")
     if args.verify_bootstrap or args.enable_after_merge:
-        if not args.pull_request or args.pull_request < 1 or args.model or args.billing is not None:
-            parser.error("Follow-up phases require --pull-request NUMBER, without --model or --billing")
+        if not args.pull_request or args.pull_request < 1 or args.model or args.billing is not None or args.backend:
+            parser.error("Follow-up phases require --pull-request NUMBER, without --model, --billing or --backend")
     else:
         if args.billing is None:
             args.billing = "pat"
@@ -199,6 +250,8 @@ class Installer:
             frontmatter = source.split("\n---\n", 1)[0].split("\nsteps:", 1)[0]
             conditions = re.findall(r"(?m)^(?:    )?if: (.*)$", frontmatter)
             expected = 1
+            if "\n  nfv_budget_status:\n" in frontmatter:
+                expected += 1
             if path.endswith("nfv-pr-review.md"):
                 expected = 3 if any(f"\n  {job}:\n" in frontmatter
                                     for job in ("nfv_admission", "admission")) else 2
@@ -209,6 +262,8 @@ class Installer:
         else:
             activation = "pre_activation" if "\n  pre_activation:\n" in source else "activation"
             jobs = [activation]
+            if "\n  nfv_budget_status:\n" in source:
+                jobs.append("nfv_budget_status")
             if path.endswith(WORKFLOW):
                 jobs.extend(job for job in ("nfv_admission", "admission")
                             if f"\n  {job}:\n" in source)
@@ -307,14 +362,68 @@ class Installer:
     def disable_reviewer(self):
         try:
             self.run("gh", "workflow", "disable", WORKFLOW, "--repo", self.repository)
-            state = self.api(f"repos/{self.repository}/actions/workflows/{WORKFLOW}")["state"]
-            if state != "disabled_manually":
-                raise InstallError(f"Unexpected reviewer state: {state}")
+            self.confirm_reviewer_state("disabled_manually")
         except InstallError as error:
             raise InstallError(
                 "NFV is not confirmed disabled. Leave NFV_RELEASE_SHA unset and retry "
                 f"post-merge activation after workflow registration.\n{error}"
             ) from error
+
+    def confirm_reviewer_state(self, expected):
+        observed = []
+        for attempt in range(5):
+            try:
+                record = self.api(f"repos/{self.repository}/actions/workflows/{WORKFLOW}")
+            except InstallError as error:
+                raise InstallError(
+                    f"Expected reviewer state {expected}; observed states: {json.dumps(observed)}; {error}"
+                ) from error
+            observed.append(record.get("state"))
+            if observed[-1] == expected:
+                return
+            if attempt < 4:
+                time.sleep(2)
+        raise InstallError(f"Expected reviewer state {expected}; observed states: {json.dumps(observed)}")
+
+    def enable_reviewer(self):
+        try:
+            self.run("gh", "workflow", "enable", WORKFLOW, "--repo", self.repository)
+            self.confirm_reviewer_state("active")
+        except InstallError as error:
+            try:
+                self.disable_reviewer()
+            except InstallError as rollback:
+                raise InstallError(
+                    f"NFV enablement was not confirmed: {error}\n"
+                    f"Safety disablement also failed: {rollback}\n"
+                    f"Reviewer may still be active. Disable it manually: "
+                    f"gh workflow disable {WORKFLOW} --repo {self.repository}. "
+                    "NFV_RELEASE_SHA was left set."
+                ) from error
+            raise InstallError(
+                f"NFV enablement was not confirmed: {error}\n"
+                "Reviewer is confirmed disabled; NFV_RELEASE_SHA was left set. Retry activation after review."
+            ) from error
+
+    def installation_template(self):
+        for directory in (self.root / ".github", self.root, self.root / "docs"):
+            if not directory.is_dir():
+                continue
+            candidates = [path for path in directory.iterdir()
+                          if path.name.lower() == "pull_request_template.md"]
+            if len(candidates) > 1:
+                raise InstallError("Ambiguous default PR templates. Select one manually before installation.")
+            if candidates:
+                template = candidates[0]
+                if template.is_symlink() or not template.is_file():
+                    raise InstallError("The default PR template must be a regular file.")
+                return template.read_text(encoding="utf-8")
+        if any((directory / "PULL_REQUEST_TEMPLATE").is_dir()
+               or (directory / "pull_request_template").is_dir()
+               for directory in (self.root / ".github", self.root, self.root / "docs")):
+            return ("**Manual review required:** This repository offers multiple PR templates without "
+                    "a default. Apply the appropriate template before marking this PR ready.\n")
+        return ""
 
     def check_package_source(self, source, release, path):
         if not re.search(rf"(?m)^source: {re.escape(PACKAGE)}/workflow@{release}\r?$", source):
@@ -373,9 +482,7 @@ class Installer:
         self.run("gh", "variable", "set", "NFV_RELEASE_SHA", "--repo", self.repository, "--body", release)
         if self.runtime_pin() != release:
             raise InstallError("Runtime pin read-back failed. Leave NFV disabled.")
-        self.run("gh", "workflow", "enable", WORKFLOW, "--repo", self.repository)
-        if self.api(f"repos/{self.repository}/actions/workflows/{WORKFLOW}")["state"] != "active":
-            raise InstallError("NFV enablement was not confirmed.")
+        self.enable_reviewer()
         print(f"NFV is enabled with {billing} billing. No audit was started. Use a separate, approved pilot PR.")
 
     def install(self, default_branch):
@@ -385,6 +492,7 @@ class Installer:
             raise InstallError(f"Start from the target default branch: {default_branch}")
         if any(self.root.joinpath(path).exists() for path in WORKFLOW_FILES):
             raise InstallError("NFV files already exist. Use the documented upgrade procedure instead.")
+        template = self.installation_template()
         self.check_secret_names(self.args.billing)
         self.require_inert_bootstrap()
         release = self.resolve_release()
@@ -412,10 +520,15 @@ class Installer:
                 if not file.is_file():
                     raise InstallError(f"Installation did not produce {path}")
                 source = file.read_text(encoding="utf-8")
+                if (self.args.backend is not None and path.endswith("nfv-pr-review.md")
+                        and "vars.NFV_BACKEND" not in source):
+                    raise InstallError("The selected release does not support --backend. Select a supporting stable release.")
                 configured = configure_copilot_permissions(source, path, self.args.billing)
                 if configured != source:
                     file.write_text(configured, encoding="utf-8", newline="\n")
             print(self.run("gh", "aw", "compile", "nfv-source-context", "nfv-pr-review", "--approve"))
+            if compiler == COMPILER:
+                harden_workflow_locks(self.root)
             compiled = True
         finally:
             self.restore_shared_files(shared, merge_lock=compiled)
@@ -456,6 +569,10 @@ class Installer:
         self.run("gh", "variable", "set", "NFV_MODEL", "--repo", self.repository, "--body", self.args.model)
         if self.run("gh", "variable", "get", "NFV_MODEL", "--repo", self.repository) != self.args.model:
             raise InstallError("Variable read-back failed: NFV_MODEL. Do not proceed with installation.")
+        if self.args.backend is not None:
+            self.run("gh", "variable", "set", "NFV_BACKEND", "--repo", self.repository, "--body", self.args.backend)
+            if self.run("gh", "variable", "get", "NFV_BACKEND", "--repo", self.repository) != self.args.backend:
+                raise InstallError("Variable read-back failed: NFV_BACKEND. Do not proceed with installation.")
         self.run("git", "push", "--set-upstream", "origin", branch)
         body = (
             f"Install the NFV prototype at immutable release {release} with model {self.args.model} "
@@ -467,6 +584,10 @@ class Installer:
             "change. Do not merge without approval. Enable NFV only after the installation "
             "merges into the default branch. Do not start a pilot audit without separate approval."
         )
+        if template:
+            body = (template + "\n\n## NFV installation\n\n" + body
+                    + "\n\nReview client-specific title/commit conventions manually. Template instructions "
+                    "were not executed, validation boxes were not checked, and no client builds/tests were run.")
         url = self.run(
             "gh", "pr", "create", "--repo", self.repository, "--base", default_branch,
             "--head", branch, "--draft", "--title", "Install NFV PR review", "--body", body,
@@ -500,7 +621,10 @@ class Installer:
 def main(argv=None):
     args = options(argv)
     try:
-        Installer(args).execute()
+        if args.harden_locks:
+            harden_workflow_locks(Path.cwd())
+        else:
+            Installer(args).execute()
     except (OSError, ValueError) as error:
         print(f"NFV installation blocked: {error}", file=sys.stderr)
         return 1

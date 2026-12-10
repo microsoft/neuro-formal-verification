@@ -12,9 +12,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .cli import audit, audit_limits, awf_provider, collection_status, load, propose, save
+from .cli import audit, audit_limits, awf_provider, collection_status, load, propose, save, require_backend
 from .github import Abstain
-from .outcomes import InferenceFailure
+from .outcomes import InfrastructureFailure, InferenceFailure
 from .summary import review_summary
 
 
@@ -69,8 +69,16 @@ def review(status=None):
     status["identity"] = bundle["identity"]
     save(output / "bundle.json", bundle)
     status["stage"] = "extraction"
+    require_backend()
     proposals = asyncio.run(propose(bundle, env["NFV_MODEL"], intent_only=True, output=output))
-    if load(output / "extraction.json").get("completed") is not True:
+    extraction = load(output / "extraction.json")
+    if extraction.get("status") == "skipped":
+        status["diagnostic"] = extraction["diagnostic"]
+        status["publication"] = "unconfirmed"
+        submit(output, "noop", {"message": "NFV skipped: " + extraction["diagnostic"]})
+        status["publication"] = "not_needed"
+        return {"status": "skipped", "publication": "not_needed"}
+    if extraction.get("completed") is not True:
         raise Abstain("Property extraction is incomplete")
     proposals_path = output / "proposals.json"
     save(proposals_path, proposals)
@@ -111,13 +119,13 @@ def main():
               "stage": "setup", "publication": "not_attempted"}
     try:
         summary = review(status)
-        superseded = summary.get("status") == "superseded"
-        status.update(status="superseded" if superseded else "completed", completed=not superseded)
+        skipped = summary.get("status") in ("superseded", "skipped")
+        status.update(status=summary["status"] if skipped else "completed", completed=not skipped)
         record_status(status)
         print(json.dumps(summary), flush=True)
-    except (Abstain, InferenceFailure, OSError, ValueError, KeyError, TypeError, RuntimeError,
+    except (Abstain, InfrastructureFailure, OSError, ValueError, KeyError, TypeError, RuntimeError,
             subprocess.SubprocessError) as exc:
-        status.update(status="infrastructure_failure", completed=False, diagnostic=str(exc))
+        status.update(status="infrastructure_failure", completed=True, diagnostic=str(exc))
         print(f"NFV sandbox audit failed: {exc}", file=sys.stderr, flush=True)
         try:
             record_status(status)
