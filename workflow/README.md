@@ -29,6 +29,10 @@ not require AW, Actions workflows or an NFV installation in the target
 repository. It does not run the nightly benchmark unless `--benchmark` is
 explicitly selected.
 
+Report-only source presentation allows one tool-free correction of rejected
+JSON or source mappings within the original timeout. Proof evidence and
+validation gates stay unchanged; invalid corrections still block publication.
+
 For the shared engine and preparation/output paths, see the
 [workflow diagram](MAINTAINER.md#connected-nfv-workflows).
 
