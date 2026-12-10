@@ -24,6 +24,14 @@ EXTENDED_REVIEW_BUDGETS = {
     **REVIEW_BUDGETS, "syntax_rounds": 12, "proof_rounds_verif": 12, "proof_rounds": 12,
     "num_refut": 1, "verifier_timeout": 120, "model_timeout": 1200, "entry_seconds": 9000,
 }
+ROOFLINE_REVIEW_BUDGETS = {
+    **REVIEW_BUDGETS, "syntax_rounds": 20, "proof_rounds_verif": 30, "proof_rounds": 30,
+    "num_refut": 5, "verifier_timeout": 600, "model_timeout": 3600, "entry_seconds": 18000,
+}
+ROOFLINE_INFERENCE = {
+    "requested_max_output_tokens": 64000, "reasoning_effort": "medium",
+    "provider_policy": "configured-copilot-provider",
+}
 
 
 def f1_score(summary):
@@ -123,13 +131,18 @@ def leaderboard_data(records, repo, dataset_hash):
     full.sort(key=lambda item: (-f1_score(item[0]), -item[0]["coverage"],
                                -bench.utc_date(item[0]["publication_run_created_at"]).timestamp(),
                                -int(item[0]["run"]["run_id"]), -bench.publication_attempt(item[0])))
-    configurations, extended = {}, {}
+    configurations, extended, roofline = {}, {}, {}
     for record in full:
         run = record[0]["run"]
         if run["model"] not in MODELS:
             continue
         key = (run.get("tool", "nfv"), run.get("backend", "dafny"),
                run["model"], run["dataset_sha256"])
+        if (run.get("profile") == "roofline" and run["model"] == "claude-opus-5.5"
+                and bench.run_backend(run) == "lean"
+                and eligible_budgets(run, ROOFLINE_REVIEW_BUDGETS)
+                and run.get("inference") == ROOFLINE_INFERENCE):
+            roofline.setdefault(key, record)
         if (run["model"] in ("claude-opus-5.5", "gpt-5.6-sol") and bench.run_backend(run) == "lean"
                 and eligible_budgets(run, EXTENDED_REVIEW_BUDGETS)):
             extended.setdefault(key, record)
@@ -162,6 +175,9 @@ def leaderboard_data(records, repo, dataset_hash):
             "review_budgets": REVIEW_BUDGETS,
             "extended_review_budgets": EXTENDED_REVIEW_BUDGETS,
             "extended_leaderboard": [public(record) for record in extended.values()],
+            "roofline_review_budgets": ROOFLINE_REVIEW_BUDGETS,
+            "roofline_inference": ROOFLINE_INFERENCE,
+            "roofline_leaderboard": [public(record) for record in roofline.values()],
             "selection": "Best historical completed full PR-reviewer run per tool, backend and model "
                          "with matching repair and time budgets, selected by F1.",
             "ranking": "F1 (recall = agreement; precision = decisive accuracy), then coverage, then recency.",
@@ -225,6 +241,24 @@ def render_site(data):
             'Native PR-reviewer evidence, not an imported core-runner experiment.</p>'
             + table(extended) + '</section><p class="note">The larger allowance is not a monetary '
             'cap. Expand Details for recorded limits and provenance.</p>')
+
+    roofline = data.get("roofline_leaderboard", [])
+    roofline_board = ""
+    if roofline:
+        roofline_board = (
+            '<section id="roofline-lean" class="board"><div class="board-head">'
+            '<h2>Supplementary Lean / Opus 5.5 roofline experiment</h2>'
+            '<span class="pill">Outside the official leaderboard</span></div>'
+            '<p class="board-description">One-off high-budget experiment: twenty draft repairs, '
+            'thirty verification repairs, thirty refutation repairs across five witnesses; '
+            '600-second verifier calls, 3,600-second model calls and 18,000 seconds per entry. '
+            'Assumption minimization disabled. Requested medium reasoning effort and '
+            '64,000 output tokens including reasoning; provider acceptance does not establish '
+            'that these requests are fully honored. Unchanged native model, domain and witness checks. '
+            'Only completed 206-entry runs with this exact profile appear here.</p>'
+            + table(roofline) + '</section><p class="note">An experimental operating point, '
+            'not a demonstrated upper bound or a monetary cap. Infrastructure failures remain '
+            'in the full denominator; incomplete cost accounting is unavailable, not zero.</p>')
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -326,6 +360,7 @@ proofs of source correctness or confirmed source bugs. Entries use the PR-review
 matching budgets do not establish equivalent source modeling across commits or backends.
 Expand Details for provenance.</p>
 {extended_board}
+{roofline_board}
 <details id="metrics" class="methodology"><summary>About the benchmark &amp; scoring</summary>
 <p>206 Python programs, their docstrings and complete supplied postconditions.
 Inherited correct/incorrect labels are not independently proved ground truth.
