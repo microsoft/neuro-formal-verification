@@ -10,6 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from time import monotonic
 
 from . import read_prompt
 from .general_gates import anchor, signature_parameters
@@ -173,7 +174,7 @@ def source_windows(finding, bundle):
 
 
 async def refresh(report, bundle, chat, timeout=240, *, output=None):
-    """One bounded tool-free call per accepted finding; no repairs or proof reruns."""
+    """Allow one presentation correction per finding within its original timeout."""
     from .general import json_answer, save
     from .outcomes import InferenceFailure
     from .source_context import check_request
@@ -208,33 +209,44 @@ async def refresh(report, bundle, chat, timeout=240, *, output=None):
             "context_omissions": [f"{path}: not used by the checked source mapping"
                                  for path in translation["required_context"] if path not in sources],
         }
-        prompt = json.dumps(context)
-        check_request(system, prompt, "Source presentation")
         identity = finding["candidate"]["id"]
-        attempt = {"finding_id": identity, "status": "requesting",
-                   "request_sha256": hashlib.sha256((system + "\0" + prompt).encode()).hexdigest()}
-        transcript["calls"].append(attempt)
-        checkpoint()
-        try:
-            response = await chat.ask(system, prompt, timeout=timeout)
-        except (InferenceFailure, TimeoutError) as exc:
-            attempt.update(status="failed", diagnostic=str(exc) or type(exc).__name__)
+        deadline = monotonic() + timeout
+        for index in range(2):
+            prompt = json.dumps(context)
+            check_request(system, prompt, "Source presentation")
+            attempt = {"finding_id": identity, "status": "requesting",
+                       "request_sha256": hashlib.sha256((system + "\0" + prompt).encode()).hexdigest()}
+            transcript["calls"].append(attempt)
             checkpoint()
-            raise
-        attempt.update(status="received", response=response.text,
-                       response_sha256=hashlib.sha256(response.text.encode()).hexdigest())
-        for name in ("model", "input_tokens", "output_tokens", "api_calls", "nano_aiu"):
-            if hasattr(response, name):
-                attempt[name] = getattr(response, name)
-        checkpoint()
-        try:
-            value = json_answer(response.text)
-            validate(value, translation, bundle)
-        except (json.JSONDecodeError, Abstain) as exc:
-            diagnostic = str(exc) or type(exc).__name__
-            attempt.update(status="rejected", diagnostic=diagnostic)
+            try:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Source presentation timeout exhausted")
+                response = await chat.ask(system, prompt, timeout=remaining)
+            except (InferenceFailure, TimeoutError) as exc:
+                attempt.update(status="failed", diagnostic=str(exc) or type(exc).__name__)
+                checkpoint()
+                raise
+            attempt.update(status="received", response=response.text,
+                           response_sha256=hashlib.sha256(response.text.encode()).hexdigest())
+            for name in ("model", "input_tokens", "output_tokens", "api_calls", "nano_aiu"):
+                if hasattr(response, name):
+                    attempt[name] = getattr(response, name)
             checkpoint()
-            raise Abstain("Source presentation rejected: " + diagnostic) from exc
+            try:
+                value = json_answer(response.text)
+                validate(value, translation, bundle)
+            except (json.JSONDecodeError, Abstain) as exc:
+                diagnostic = str(exc) or type(exc).__name__
+                attempt.update(status="rejected", diagnostic=diagnostic)
+                checkpoint()
+                if index == 1:
+                    raise Abstain("Source presentation rejected: " + diagnostic) from exc
+                context["presentation_correction"] = {
+                    "rejected_response": response.text, "diagnostic": diagnostic,
+                }
+                continue
+            break
         results[identity] = copy.deepcopy(value)
         attempt.update(status="validated", presentation_sha256=digest(value))
         checkpoint()

@@ -359,9 +359,11 @@ It writes separate hash-bound `presentation.json` and generated `comment.md`;
 accepted evidence is unchanged. Never manually edit generated reports.
 `presentation-transcript.json` retains raw responses, available usage and
 validation diagnostics, including rejected JSON or mappings. The reviewer keeps
-this transcript alongside its evidence too. Presentation remains one call per
-finding, with no automatic repair calls or proof reruns; invalid output still
-stops publication.
+this transcript alongside its evidence too. Presentation permits one tool-free
+correction call per finding after rejected JSON or mappings, sharing the
+finding's original model timeout and the same request-size limit. It never
+reruns proofs or changes accepted evidence. A failed correction still stops
+publication; provider failures are not retried.
 
 Publication of trusted local evidence is preview-only unless `--apply` is given:
 
