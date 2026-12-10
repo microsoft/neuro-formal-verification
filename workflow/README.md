@@ -476,6 +476,10 @@ in the Actions artifact or local evidence directory when details are compacted.
 
 ## Annotated report examples
 
+PR comments keep the headline and a table with a short description and outcome
+for every property visible. The full report, including nested source and proof details,
+is collapsed below those summaries. Local reports and discussions stay expanded.
+
 The comment header summarizes the whole review; P4 and P1 illustrate selected
 properties. Numbered callouts explain each part; `...` marks shortened content.
 Results concern translated models under stated assumptions, not source-code

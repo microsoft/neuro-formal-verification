@@ -431,9 +431,39 @@ def finding_lines(index, finding, bundle, repo, commit, presentation=None):
     return out
 
 
-def render(report, bundle, evidence_url, presentation=None, followups=None):
+def collapsed(body, report):
+    """Keep property summaries visible above the collapsed supporting report."""
+    parts = body.split("\n\n")
+    head = next(i for i, part in enumerate(parts) if part.startswith("# NFV: "))
+    if not (parts[0].startswith("<!-- nfv-") and parts[-1].startswith("<!-- gh-aw-workflow-id:")):
+        raise Abstain("Unexpected PR comment layout")
+    properties = report.get("properties", [])
+    if not properties:
+        properties = [{**item["candidate"], "status": "refuted"}
+                      for item in report.get("findings", [])]
+    summaries = []
+    if properties:
+        summaries = ["| Property | Outcome | Description |",
+                     "| --- | --- | --- |"]
+    for index, item in sorted(enumerate(properties, 1),
+                              key=lambda pair: pair[1]["status"] != "refuted"):
+        description = " ".join(item["property"].split())
+        if len(description) > 240:
+            description = description[:237] + "..."
+        summaries.append(f"| P{index} | {text(item['status'])} | {text(description)} |")
+    return "\n\n".join([
+        parts[0], parts[head], *(["\n".join(summaries)] if summaries else []),
+        "Results apply to translated models under their stated assumptions, "
+        "not source-code correctness or confirmed source bugs.",
+        "<details><summary>Full report: counterexamples, assumptions, source, and proof details</summary>",
+        *parts[1:head], *parts[head + 1:-1], "</details>", parts[-1],
+    ])
+
+
+def render(report, bundle, evidence_url, presentation=None, followups=None, *, pr_comment=False):
     if report.get("schema") == 3 and report.get("mode") == "general-model-analysis":
-        return analysis_comment(report, bundle, evidence_url, presentation, followups)
+        return analysis_comment(report, bundle, evidence_url, presentation, followups,
+                                pr_comment=pr_comment)
     if followups is not None:
         raise Abstain("Follow-ups require whole-property general analysis evidence")
     mappings = {}
@@ -453,6 +483,8 @@ def render(report, bundle, evidence_url, presentation=None, followups=None):
                                     mappings.get(finding["candidate"]["id"])))
     header.append("<!-- gh-aw-workflow-id: nfv-pr-review -->")
     body = "\n\n".join(header)
+    if pr_comment:
+        body = collapsed(body, report)
     if not comment_fits(body):
         raise Abstain("Publication exceeds bounded size or link count")
     return body
@@ -460,7 +492,8 @@ def render(report, bundle, evidence_url, presentation=None, followups=None):
 
 def comment(report, bundle, evidence_url, proposed, presentation=None, followups=None):
     """The PR comment: the findings report, or a short summary when nothing was refuted."""
-    body = render(report, bundle, evidence_url, presentation=presentation, followups=followups)
+    body = render(report, bundle, evidence_url, presentation=presentation, followups=followups,
+                  pr_comment=True)
     if body is not None:
         return body
     ident = report["identity"]
@@ -486,7 +519,7 @@ def comment(report, bundle, evidence_url, proposed, presentation=None, followups
         lines.extend(f"- error: {text(str(x)[:300])}" for x in errors[:5])
         lines.append("</details>")
     lines.append("<!-- gh-aw-workflow-id: nfv-pr-review -->")
-    body = "\n\n".join(lines)
+    body = collapsed("\n\n".join(lines), report)
     if not comment_fits(body):
         raise Abstain("Publication exceeds bounded size or link count")
     return body
@@ -499,7 +532,8 @@ def local_comment(report, bundle, presentation=None, followups=None):
     return analysis_comment(report, bundle, None, presentation, followups, local=True)
 
 
-def analysis_comment(report, bundle, evidence_url, presentation=None, followups=None, *, local=False):
+def analysis_comment(report, bundle, evidence_url, presentation=None, followups=None, *, local=False,
+                     pr_comment=False):
     from .general import validate_verification
     from .outcomes import OUTCOMES, REFUTED, VERIFIED
 
@@ -652,6 +686,8 @@ def analysis_comment(report, bundle, evidence_url, presentation=None, followups=
     if not local:
         lines.append("<!-- gh-aw-workflow-id: nfv-pr-review -->")
     body = "\n\n".join(lines)
+    if pr_comment:
+        body = collapsed(body, report)
     for _, index, compact in sorted(
             compact_sections,
             key=lambda item: (item[0] == REFUTED, -(len(lines[item[1]]) - len(item[2])))):
@@ -661,6 +697,8 @@ def analysis_comment(report, bundle, evidence_url, presentation=None, followups=
                 or len(COMMENT_URL.findall(compact)) < len(COMMENT_URL.findall(lines[index]))):
             lines[index] = compact
             body = "\n\n".join(lines)
+            if pr_comment:
+                body = collapsed(body, report)
     if not comment_fits(body):
         raise Abstain("Publication exceeds bounded size or link count")
     return body
