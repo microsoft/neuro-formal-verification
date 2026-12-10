@@ -189,7 +189,8 @@ class BenchmarkTests(unittest.TestCase):
             translation.pop("correspondence")
         with redirect_stdout(io.StringIO()):
             report = asyncio.run(run(case["bundle"], case["properties"], self.directory / uuid.uuid4().hex,
-                                     Chat([translation]), refutation_limits(proof_rounds=0, minimize_assumptions=False),
+                                     Chat([translation]), refutation_limits(proof_rounds=0, minimize_assumptions=False,
+                                                                     repair_model_validation=not invalid_metadata),
                                      verifier))
         return case, report, verifier
 
@@ -528,7 +529,8 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Limits(repair_model_validation="false")
         seen = []
-        def fake_audit(path, limits, options, *, render_report):
+        def fake_audit(path, limits, options, *, render_report, backend):
+            self.assertEqual(backend, "dafny")
             seen.append(limits.repair_model_validation)
             case = cli.load(Path(path).with_name("input.json"))
             report = self.abstention_report(case)
@@ -1270,7 +1272,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual((api.discussions, api.comments, api.mutations), original)
         dashboard = api.dashboard_body()
         latest = dashboard.split("## Recent runs")[0]
-        self.assertIn("| Complete (206) | 66.50% | 95.80% | 69.42% |", latest)
+        self.assertIn("| Complete (206); infra=0 | 66.50% | 95.80% | 69.42% |", latest)
         self.assertNotIn("validation-disabled", dashboard)
         target = self.directory / "benchmark.svg"
         benchmark.benchmark_card(api, REPO, target)

@@ -98,10 +98,13 @@ class Limits:
     minimize_assumptions: bool = True
     proof_rounds_verif: int = 5
     num_refut: int = 5
+    repair_model_validation: bool = True
 
     def __post_init__(self):
         if type(self.minimize_assumptions) is not bool:
             raise ValueError("Assumption minimization must be a boolean")
+        if type(self.repair_model_validation) is not bool:
+            raise ValueError("Model-validation repair must be a boolean")
         for field, low, high in (("syntax_rounds", 0, 20), ("proof_rounds", 0, 30),
                                  ("proof_rounds_verif", 0, 30), ("num_refut", 1, 30)):
             value = getattr(self, field)
@@ -445,7 +448,9 @@ async def run_property(claim, bundle, chat, directory, limits, verifier):
     initial_witness = ({key: translation[key] for key in ("witness", "explanation", "presentation")
                         if key in translation} if "witness" in translation else None)
     translation = {**{key: value for key, value in translation.items() if key != "witness"}, "model": original}
-    save(directory / "translation.json", translation)
+    translation_path = directory / ("experimental-translation.json" if validation_diagnostic
+                                    else "translation.json")
+    save(translation_path, translation)
     budget()
     if positive is None:
         raise Abstain("Original property lacks its recorded verification attempt")
@@ -470,7 +475,8 @@ async def run_property(claim, bundle, chat, directory, limits, verifier):
             raise Abstain("No feasible returning input was established for the recorded assumptions")
         if validation_diagnostic:
             experimental_result("verified", translation=translation, result=positive,
-                                input_domain_result=domain, dafny=original)
+                                input_domain_result=domain, dafny=positive_source,
+                                annotation_plan=positive_plan)
             raise Abstain("Experimental verification search succeeded, but model validation failed: "
                           + validation_diagnostic[:2000])
         verified = {
@@ -572,7 +578,7 @@ async def run_property(claim, bundle, chat, directory, limits, verifier):
             save(directory / "refutation-search.json", refutation_log)
             continue
         translation = candidate_translation
-        save(directory / "translation.json", translation)
+        save(translation_path, translation)
         break
     else:
         if proof_log and proof_log[-1].get("outcome") == "type_error":

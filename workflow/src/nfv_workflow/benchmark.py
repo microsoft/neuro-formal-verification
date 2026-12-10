@@ -261,6 +261,58 @@ def prediction(report, case, *, backend="dafny"):
     return "abstain"
 
 
+def scored_prediction(report, case, directory, *, backend="dafny"):
+    """Validation-disabled benchmark scoring; never changes NFV acceptance."""
+    label = prediction(report, case, backend=backend)
+    search = report["properties"][0].get("experimental_search")
+    if (report["limits"].get("repair_model_validation", True) or label != "abstain"
+            or not search or search["search_outcome"] not in ("verified", "refuted")):
+        return label
+    if backend != "dafny":
+        raise Abstain("Experimental search evidence requires the Dafny backend")
+    claim = select_properties(case["properties"], case["bundle"])[0]
+    evidence_path = f"{claim['id']}/experimental-search.json"
+    if search.get("accepted") is not False or search["evidence"] != evidence_path:
+        raise Abstain("Experimental search must identify unvalidated native evidence")
+    evidence = load(Path(directory) / claim["id"] / "experimental-search.json")
+    if (evidence.get("accepted") is not False or evidence["candidate"] != claim
+            or evidence["search_outcome"] != search["search_outcome"]
+            or evidence["validation_diagnostic"] != search["validation_diagnostic"]
+            or not evidence["validation_diagnostic"] or not accepted(evidence["result"])
+            or hashlib.sha256(evidence["dafny"].encode()).hexdigest() != evidence["dafny_sha256"]):
+        raise Abstain("Experimental search evidence, proof or hash changed")
+    translation = evidence["translation"]
+    original = translation["model"]
+    if load(Path(directory) / claim["id"] / "experimental-translation.json") != translation:
+        raise Abstain("Experimental translation changed after freezing")
+    integrity_gate(original, translation["entry_point"])
+    if search["search_outcome"] == "verified":
+        if evidence["dafny"] != annotate(original, evidence["annotation_plan"]):
+            raise Abstain("Experimental positive proof changed frozen computation")
+        domain = evidence["input_domain_result"]
+        label = "correct"
+    else:
+        from nfv.agent import refute
+        inverse = refute.invert_entry_spec(original, translation["entry_point"], BACKEND)
+        if not inverse.ok:
+            raise Abstain("Experimental property cannot be mechanically negated")
+        pins, driver = witness_bridge(original, translation["entry_point"], translation["witness"])
+        frozen = refute.install_precondition(inverse.model, translation["entry_point"], pins, BACKEND)
+        retained = list(range(len(translation["assumptions"])))
+        current = annotate(frozen, evidence["annotation_plan"])
+        gates = final_gate(original, current, translation, retained, pins)
+        if (evidence["frozen_negative_model"] != frozen or evidence["checked_model"] != current
+                or evidence["retained_assumptions"] != retained
+                or evidence["dafny"] != current + "\n" + driver
+                or any(evidence["gates"].get(key) != value for key, value in gates.items())):
+            raise Abstain("Experimental frozen computation, contracts, goal or witness changed")
+        domain = evidence["reachability_result"]
+        label = "incorrect"
+    if domain.get("outcome") != "failed" or domain.get("exit_code") != 4 or domain.get("mode") != "unbounded":
+        raise Abstain("Experimental search lacks input-domain evidence")
+    return label
+
+
 def validate_infrastructure_failure(directory, case, run):
     directory = Path(directory)
     failure = load(directory / "infrastructure-failure.json")
@@ -343,7 +395,7 @@ def run_cases(payload_path, output):
                 raise Abstain("Benchmark audit did not use the frozen PR-review budgets")
             if report.get("inference") != run["inference"]:
                 raise Abstain("Benchmark audit did not use the frozen inference settings")
-            label = prediction(report, case, backend=backend)
+            label = scored_prediction(report, case, directory, backend=backend)
             status = report["properties"][0]["status"]
         except InfrastructureFailure as exc:
             report_path = directory / "report.json"
@@ -365,6 +417,8 @@ def run_cases(payload_path, output):
                "elapsed_seconds": time.monotonic() - started}
         if label != INFRASTRUCTURE:
             entry = report["properties"][0]
+            if "experimental_search" in entry:
+                row["experimental_search"] = entry["experimental_search"]
             if entry.get("failure_kind") == "verifier_crash":
                 row.update(failure_kind="verifier_crash", diagnostic=entry["diagnostic"])
         result["rows"].append(row)
@@ -498,9 +552,11 @@ def summarize(prepared, evidence, output, workers_succeeded=True, usage_director
                 raise Abstain("Recorded audit budgets disagree with the frozen run")
             if report.get("inference") != run.get("inference"):
                 raise Abstain("Recorded inference settings disagree with the frozen run")
-            label = prediction(report, inputs[key], backend=run_backend(run))
+            label = scored_prediction(report, inputs[key], directory, backend=run_backend(run))
             if row["prediction"] != label or row["status"] != report["properties"][0]["status"]:
                 raise Abstain("Recorded prediction disagrees with native proof evidence")
+            if row.get("experimental_search") != report["properties"][0].get("experimental_search"):
+                raise Abstain("Recorded experimental search disagrees with native report")
             for field in ("failure_kind", "diagnostic"):
                 if (row.get("failure_kind") == "verifier_crash"
                         or report["properties"][0].get("failure_kind") == "verifier_crash"):
@@ -552,6 +608,8 @@ def summarize(prepared, evidence, output, workers_succeeded=True, usage_director
                                   for field, value in usage.items()} if responses else None,
                "recorded_responses": responses,
                "errors": errors, "rows": list(rows.values())}
+    if run["limits"].get("repair_model_validation") is False:
+        summary["scoring_mode"] = "validation-disabled"
     crashes = sum(row.get("failure_kind") == "verifier_crash" for row in rows.values())
     if crashes:
         summary["verifier_crashes"] = crashes
@@ -614,6 +672,18 @@ def render(summary):
         lines += [f"Actions run created (UTC): {text(summary['publication_run_created_at'])}.", ""]
     if total == 5:
         lines += ["Five-entry pilot only; this is not a full-dataset accuracy estimate.", ""]
+    if summary.get("scoring_mode") == "validation-disabled":
+        lines += ["**Validation-disabled benchmark metrics:** successful frozen-model searches are counted "
+                  "even when source/metadata validation fails. These are experimental predictions, "
+                  "not accepted NFV proofs/refutations. Integrity, freeze, Dafny and input-domain checks remain mandatory.", ""]
+    if summary.get("experimental_search"):
+        experimental = summary["experimental_search"]
+        outcomes = ", ".join(f"{text(outcome)}={count}" for outcome, count in experimental["outcomes"].items())
+        lines += [f"**Unvalidated experimental search:** {experimental['entries']} entries ({outcomes}).",
+                  ("Successful searches are included in validation-disabled benchmark predictions, "
+                   "but are not accepted NFV proofs/refutations." if experimental["included_in_decisive_predictions"]
+                   else "These search results are not accepted NFV proofs/refutations and are excluded from "
+                   "decisive predictions; their benchmark predictions abstain."), ""]
     crashes = summary.get("verifier_crashes", 0)
     if crashes:
         lines += [f"**Isolated verifier crashes: {crashes}.** These entries count as abstentions, "

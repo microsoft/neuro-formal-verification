@@ -247,7 +247,8 @@ audit_limits = review_limits
 
 def command_limits(args):
     from dataclasses import replace
-    fields = ("syntax_rounds", "proof_rounds", "proof_rounds_verif", "num_refut", "verifier_timeout")
+    fields = ("syntax_rounds", "proof_rounds", "proof_rounds_verif", "num_refut",
+              "verifier_timeout", "repair_model_validation")
     return replace(review_limits(), **{field: getattr(args, field) for field in fields
                                      if getattr(args, field) is not None})
 
@@ -367,6 +368,7 @@ def main(argv=None):
     p.add_argument("--proof-rounds-verif", type=int, default=None)
     p.add_argument("--num-refut", type=int, default=None)
     p.add_argument("--verifier-timeout", type=int, default=None)
+    repair_arguments(p)
     followup_arguments(p)
     p = commands.add_parser("check", help="Offline strict scalar-path checking; no inference or publication")
     p.add_argument("--bundle", required=True)
@@ -384,6 +386,7 @@ def main(argv=None):
     p.add_argument("--proof-rounds-verif", type=int, default=None)
     p.add_argument("--num-refut", type=int, default=None)
     p.add_argument("--verifier-timeout", type=int, default=None)
+    repair_arguments(p)
     followup_arguments(p)
     p = commands.add_parser("audit", help="Agent-sandbox run on the trusted bundle; writes a PR review")
     p.add_argument("--backend", choices=("dafny", "lean"), default=None)
@@ -488,7 +491,10 @@ def main(argv=None):
             if report["errors"]:
                 return 1
         elif args.command == "audit":
-            summary = audit(args.proposals, audit_limits(), followup_options(args), backend=args.backend)
+            limits = audit_limits()
+            if args.repair_model_validation is not None:
+                limits = replace(limits, repair_model_validation=args.repair_model_validation)
+            summary = audit(args.proposals, limits, followup_options(args), backend=args.backend)
             print(json.dumps(summary))
             if summary["errors"]:
                 return 1

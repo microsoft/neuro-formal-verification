@@ -519,7 +519,7 @@ class GeneralTests(unittest.TestCase):
                 return {"outcome": "failed", "exit_code": 4, "mode": "unbounded"}
         chat, verifier = Chat([translation]), Negative()
         report = self.execute(bundle, claim, chat, verifier=verifier,
-                              limits=Limits(repair_model_validation=False, proof_rounds=0))
+                              limits=refutation_limits(repair_model_validation=False, proof_rounds=0))
         self.assertTrue(report["completed"], report)
         self.assertFalse(report["errors"])
         self.assertFalse(report["findings"])
@@ -555,7 +555,7 @@ class GeneralTests(unittest.TestCase):
                 if positive:
                     translation["model"] = translation["model"].replace("ensures r == n", "ensures r == n + 1")
                 report = self.execute(bundle, claim, Chat([translation]),
-                                      limits=Limits(repair_model_validation=False, proof_rounds=0))
+                                      limits=refutation_limits(repair_model_validation=False, proof_rounds=0))
                 self.assertTrue(report["completed"], report)
                 self.assertFalse(report["errors"], report)
                 self.assertFalse(report["verified"])

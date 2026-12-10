@@ -31,6 +31,11 @@ on:
         description: Per-run NFV_REVIEW_BUDGETS JSON (empty preserves repository configuration)
         type: string
         default: ""
+      repair_model_validation:
+        description: Repair draft model-validation failures (repository preserves configuration)
+        type: choice
+        options: ["repository", "true", "false"]
+        default: "repository"
       resume_run_id:
         description: Continue unfinished entries from this completed benchmark Actions run
         type: string
