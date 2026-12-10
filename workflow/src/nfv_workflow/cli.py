@@ -255,6 +255,12 @@ def audit(proposals_path, limits, followup_options=None, *, render_report=True, 
     for name in ("comment.md", "presentation.json", "presentation-diagnostics.json", "report.json", "followups.json"):
         (output / name).unlink(missing_ok=True)
     bundle = load(bundle_path)
+    extraction = optional_artifact(output / "report.json", "extraction.json")
+    if extraction is not None and (
+            not isinstance(extraction, dict) or extraction.get("completed") is not True
+            or extraction.get("identity") != bundle["identity"]
+            or extraction.get("proposals") != proposals):
+        raise Abstain("Extraction evidence does not match the completed source snapshot and proposals")
     save(output / "bundle.json", bundle)
     save(output / "proposals.json", proposals)
     limits = limits if isinstance(limits, Limits) else Limits(*limits)
@@ -292,9 +298,9 @@ def audit(proposals_path, limits, followup_options=None, *, render_report=True, 
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     evidence = f"{server}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     saved_followups = optional_artifact(output / "report.json", "followups.json")
-    body = (local_comment(report, bundle, presentation, saved_followups) if local else
+    body = (local_comment(report, bundle, presentation, saved_followups, extraction=extraction) if local else
             comment(report, bundle, evidence, len(proposals), presentation=presentation,
-                    followups=saved_followups))
+                    followups=saved_followups, extraction=extraction))
     (output / "comment.md").write_text(body, encoding="utf-8", newline="\n")
     summary["comment"] = str(output / "comment.md")
     return summary

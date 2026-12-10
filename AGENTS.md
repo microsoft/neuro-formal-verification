@@ -254,8 +254,15 @@ with `gpt-5.6-sol` and 206 entries each.
   (also when nothing is refuted, listing the
   formalized properties and their four outcomes). `hide-older-comments`
   collapses earlier reports.
-  Input/access/tool failures fail the driver, never an empty proposal
-  array masquerading as a successful review. Incremental reports have
+  Per-function extraction failures are explicit coverage gaps; continue the
+  remaining selected functions without inventing properties. Unexpected errors
+  retain their type and traceback. Terminal failures submit a bounded diagnostic
+  comment, not accepted findings; if comment submission is uncertain, never
+  retry it, and emit `report_incomplete` instead. A handled failure exits cleanly
+  only after terminal submission, retaining `infrastructure_failure` and actual
+  analysis-completion status in evidence. No empty proposal array may masquerade
+  as a successful review. Cancellation is not swallowed; loss of both reporting
+  paths remains an explicit process failure. Incremental reports have
   `completed: false` until analysis finishes and cannot be published. Retain
   completed or interrupted evidence in the separate `nfv-evidence` artifact.
 - Configuration: repository variables `NFV_RELEASE_SHA` (40-hex commit of this

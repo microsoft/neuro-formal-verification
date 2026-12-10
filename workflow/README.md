@@ -31,7 +31,21 @@ explicitly selected.
 
 Report-only source presentation allows one tool-free correction of rejected
 JSON or source mappings within the original timeout. Proof evidence and
-validation gates stay unchanged; invalid corrections still block publication.
+validation gates stay unchanged; invalid corrections still block findings
+publication and produce an incomplete-review diagnostic.
+
+Failures are contained at function, property and whole-review boundaries.
+Extraction failures retain a per-function coverage gap and do not prevent
+inspection of the remaining selected functions. Resource limits do not truncate
+the selected function, weaken proof gates or invent properties. Terminal setup,
+input, inference, analysis or report-rendering errors produce a bounded
+incomplete-review comment with the stage, error and retained evidence.
+These notifications are not accepted findings or successful reviews.
+An uncertain comment submission is never retried; the driver emits the separate
+`report_incomplete` signal instead. Handled errors exit cleanly only after
+terminal submission, while evidence retains the infrastructure-failure status.
+If both reporting paths are unavailable, the process still fails explicitly.
+User cancellation and host termination cannot promise a final notification.
 
 For the shared engine and preparation/output paths, see the
 [workflow diagram](MAINTAINER.md#connected-nfv-workflows).
@@ -383,13 +397,15 @@ The shared defaults remain 240 seconds per model call, 60 seconds per verifier
 call and 1,800 seconds per property. Empty responses are terminal infrastructure
 failures, not formal outcomes or unfinished work. They are not retried as
 transient errors; remaining properties or benchmark entries still run.
-Infrastructure failures retain evidence and make the workflow unsuccessful.
+Infrastructure failures retain evidence and mark the NFV review unsuccessful,
+even when its diagnostic notification is delivered successfully.
 Dafny witness responses are checked before constructing proof inputs. Missing or
 malformed concrete values consume a witness slot without a proof attempt;
 their diagnostics and the preceding verification result remain in the evidence.
 Exhausting that search is not a proof of correctness. Unexpected NFV implementation
 exceptions retain their type and traceback as global infrastructure failures,
-not ordinary property outcomes, and prevent successful report publication.
+not ordinary property outcomes, and prevent accepted-findings publication;
+the reviewer still submits an incomplete-review notification.
 One `NFV_REVIEW_BUDGETS` repository JSON variable can set the same repair, witness
 and timeout limits for both backends and the benchmark; each run freezes its
 resolved configuration. Lean uses tactic-only proof repairs, with the separate
