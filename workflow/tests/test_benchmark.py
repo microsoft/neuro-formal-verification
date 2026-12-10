@@ -1261,7 +1261,7 @@ class BenchmarkTests(unittest.TestCase):
 
     def test_dashboard_and_card_show_latest_full_run_without_scoring_tag(self):
         summary = benchmark.summarize(self.prepared, self.evidence, self.directory / "stats")
-        summary.update(completed=True, evaluated=206, not_evaluated=0, errors=[],
+        summary.update(completed=True, evaluated=206, attempted=206, not_evaluated=0, errors=[],
                        accuracy=137 / 206, answered_accuracy=137 / 143, coverage=143 / 206,
                        scoring_mode="validation-disabled")
         api = PublicationAPI()

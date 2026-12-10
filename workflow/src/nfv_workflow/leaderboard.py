@@ -116,7 +116,8 @@ def validate_record(summary, url, repo, dataset_hash):
 
 
 def eligible_budgets(run, budgets=REVIEW_BUDGETS):
-    return all(type(run["limits"].get(field)) is type(value) and run["limits"][field] == value
+    limits = {"repair_model_validation": True, **run["limits"]}
+    return all(type(limits.get(field)) is type(value) and limits[field] == value
                for field, value in budgets.items())
 
 

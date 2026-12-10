@@ -530,7 +530,7 @@ class GeneralTests(unittest.TestCase):
         directory = self.directory / report["properties"][0]["id"]
         search = json.loads((directory / "experimental-search.json").read_text(encoding="utf-8"))
         self.assertIs(search["accepted"], False)
-        self.assertIn("Untagged Dafny line", search["validation_diagnostic"])
+        self.assertIn("Untagged model line", search["validation_diagnostic"])
         self.assertIn("NfvWitnessCheck", search["dafny"])
         self.assertFalse((directory / "finding.json").exists())
 
