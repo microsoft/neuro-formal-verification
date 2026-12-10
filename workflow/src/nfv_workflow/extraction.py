@@ -8,10 +8,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import traceback
 
 from . import read_prompt
 from .general import json_answer, save, select_properties
 from .github import Abstain
+from .outcomes import EXHAUSTED, INVALID, ResourcesExhausted
 from .source_context import (check_request, confirmed_comment_only, function_catalog,
                              pre_patch_context, scoped_context)
 
@@ -84,7 +86,7 @@ async def extract(bundle, chat, timeout=240, output=None, *, mode=None):
     record = {"completed": False, "identity": bundle["identity"],
               "function_catalog": catalog, "selected_functions": [],
               "inspected_functions": [], "proposals": [], "requested_review_mode": requested,
-              "patch_coverage": []}
+              "patch_coverage": [], "coverage_gaps": []}
 
     def persist():
         if output is not None:
@@ -130,28 +132,37 @@ async def extract(bundle, chat, timeout=240, output=None, *, mode=None):
         system += "\n\n" + read_prompt("patch_prompt.txt")
     for index, key in enumerate(selected):
         function = functions[key]
-        context = scoped_context(bundle, {**function, "lines": function["lines"]})
-        remaining = 10 - len(record["proposals"])
-        maximum = max(1, remaining // (len(selected) - index))
-        payload = {"signals": bundle["signals"], "function_catalog": {"functions": [function]},
-                   "context": context, "max_properties": maximum,
-                   "review_classification": classification}
-        if patch_mode:
-            payload["pre_patch"] = pre_patch_context(bundle, function)
-        prompt = json.dumps(payload, ensure_ascii=False)
-        check_request(system, prompt, "Property extraction")
-        answer = json_answer((await chat.ask(system, prompt, timeout=timeout)).text)
-        if patch_mode:
-            proposals, gaps = patch_properties(answer, key, maximum, bundle)
-            record["patch_coverage"].append({"function_id": key, "coverage_gaps": gaps,
-                                           "counts": {purpose: sum(p["purpose"] == purpose for p in proposals)
-                                                      for purpose in PATCH_PURPOSES}})
-        else:
-            proposals = answer
-        if not isinstance(proposals, list) or len(proposals) > maximum:
-            raise Abstain("Property extraction must return an array within max_properties")
-        record["proposals"].extend(proposals)
-        record["inspected_functions"].append(key)
+        try:
+            context = scoped_context(bundle, {**function, "lines": function["lines"]})
+            remaining = 10 - len(record["proposals"])
+            maximum = max(1, remaining // (len(selected) - index))
+            payload = {"signals": bundle["signals"], "function_catalog": {"functions": [function]},
+                       "context": context, "max_properties": maximum,
+                       "review_classification": classification}
+            if patch_mode:
+                payload["pre_patch"] = pre_patch_context(bundle, function)
+            prompt = json.dumps(payload, ensure_ascii=False)
+            check_request(system, prompt, "Property extraction")
+            answer = json_answer((await chat.ask(system, prompt, timeout=timeout)).text)
+            if patch_mode:
+                proposals, gaps = patch_properties(answer, key, maximum, bundle)
+                record["patch_coverage"].append({"function_id": key, "coverage_gaps": gaps,
+                                               "counts": {purpose: sum(p["purpose"] == purpose for p in proposals)
+                                                          for purpose in PATCH_PURPOSES}})
+            else:
+                proposals = answer
+            if not isinstance(proposals, list) or len(proposals) > maximum:
+                raise Abstain("Property extraction must return an array within max_properties")
+            record["proposals"].extend(proposals)
+            record["inspected_functions"].append(key)
+        except Exception as exc:
+            reason = (EXHAUSTED if isinstance(exc, (ResourcesExhausted, TimeoutError)) else
+                      INVALID if isinstance(exc, Abstain) else "infrastructure failure")
+            failure = {"function_id": key, "path": function["path"], "function": function["name"],
+                       "reason": reason, "error_type": type(exc).__name__, "diagnostic": str(exc)[:3000]}
+            if reason == "infrastructure failure":
+                failure["traceback"] = traceback.format_exc()
+            record["coverage_gaps"].append(failure)
         persist()
     record["completed"] = True
     persist()

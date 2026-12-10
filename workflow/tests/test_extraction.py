@@ -16,7 +16,7 @@ from nfv_workflow.general import select_properties, validate_selected_claim
 from nfv_workflow import general
 from nfv_workflow.github import Abstain
 from nfv_workflow.publish import render
-from nfv_workflow.outcomes import ResourcesExhausted
+from nfv_workflow.outcomes import EXHAUSTED, INVALID, InferenceFailure, ResourcesExhausted
 from nfv_workflow.source_context import REQUEST_BYTES, function_catalog, pre_patch_context, scoped_context
 from test_workflow import ScratchTest, bundle
 
@@ -171,9 +171,81 @@ class ExtractionTests(ScratchTest):
 
     def test_over_budget_response_is_an_explicit_extraction_failure(self):
         chat = Chat([[self.function], [self.property] * 11])
-        with self.assertRaisesRegex(Abstain, "max_properties"):
-            asyncio.run(extract(self.bundle, chat, output=self.directory))
-        self.assertIs(json.loads((self.directory / "extraction.json").read_text())["completed"], False)
+        self.assertEqual(asyncio.run(extract(self.bundle, chat, output=self.directory)), [])
+        saved = json.loads((self.directory / "extraction.json").read_text())
+        self.assertTrue(saved["completed"])
+        self.assertEqual(saved["inspected_functions"], [])
+        self.assertEqual(saved["coverage_gaps"][0]["reason"], INVALID)
+        self.assertIn("max_properties", saved["coverage_gaps"][0]["diagnostic"])
+
+    def test_function_failures_do_not_skip_later_functions_or_fabricate_properties(self):
+        self.bundle["sources"]["src/f.cpp"]["text"] += "int g(int x) {\n  return x - 1;\n}\n"
+        self.bundle["changed"]["src/f.cpp"] += [5]
+        functions = [item["id"] for item in function_catalog(self.bundle)["functions"]]
+        prop = {**self.property, "function_id": functions[1], "quote": "return x - 1;"}
+        before = copy.deepcopy(self.bundle)
+        context = scoped_context(self.bundle, {**function_catalog(self.bundle)["functions"][1]})
+        for error, reason in (
+                (ResourcesExhausted("Scoped source context exceeds its byte budget"), EXHAUSTED),
+                (TimeoutError("model deadline"), EXHAUSTED),
+                (Abstain("Invalid captured source"), INVALID),
+                (InferenceFailure("Provider HTTP 403"), "infrastructure failure"),
+                (OSError("storage unavailable"), "infrastructure failure"),
+                (TypeError("unexpected NFV defect"), "infrastructure failure"),
+                (AssertionError("unexpected invariant"), "infrastructure failure")):
+            with self.subTest(error=type(error).__name__):
+                chat = Chat([functions, [prop]])
+                with patch("nfv_workflow.extraction.scoped_context", side_effect=[error, context]):
+                    result = asyncio.run(extract(self.bundle, chat, output=self.directory))
+                self.assertEqual(result, [prop])
+                saved = json.loads((self.directory / "extraction.json").read_text())
+                self.assertTrue(saved["completed"])
+                self.assertEqual(saved["inspected_functions"], [functions[1]])
+                self.assertEqual(len(chat.requests), 2)
+                gap, = saved["coverage_gaps"]
+                self.assertEqual((gap["function_id"], gap["reason"], gap["error_type"]),
+                                 (functions[0], reason, type(error).__name__))
+                self.assertEqual(gap["diagnostic"], str(error))
+                self.assertEqual("traceback" in gap, reason == "infrastructure failure")
+                self.assertEqual(self.bundle, before)
+
+    def test_all_functions_exhausted_are_visible_coverage_gaps_not_empty_success(self):
+        chat = Chat([[self.function]])
+        with patch("nfv_workflow.extraction.scoped_context",
+                   side_effect=ResourcesExhausted("Scoped source context exceeds its byte budget")):
+            proposals = asyncio.run(extract(self.bundle, chat, output=self.directory))
+        extraction = json.loads((self.directory / "extraction.json").read_text())
+        report = asyncio.run(general.run(
+            self.bundle, proposals, self.directory / "analysis", None, verifier=object()))
+        before = copy.deepcopy(report)
+        body = render(report, self.bundle, "https://github.com/owner/project/actions/runs/1",
+                      pr_comment=True, extraction=extraction)
+        visible = body.split("<details>", 1)[0]
+        self.assertIn("Extraction coverage incomplete", visible)
+        self.assertIn("Extraction coverage gaps", body)
+        self.assertIn("Scoped source context exceeds its byte budget", body)
+        self.assertIn("no formal verdict", body)
+        self.assertEqual(report["properties"], [])
+        self.assertEqual(report, before)
+        self.assertEqual(len(chat.requests), 1)
+
+    def test_inference_failure_during_inspection_still_attempts_the_next_function(self):
+        self.bundle["sources"]["src/f.cpp"]["text"] += "int g(int x) {\n  return x - 1;\n}\n"
+        self.bundle["changed"]["src/f.cpp"] += [5]
+        functions = [item["id"] for item in function_catalog(self.bundle)["functions"]]
+        prop = {**self.property, "function_id": functions[1], "quote": "return x - 1;"}
+        class FailingChat(Chat):
+            async def ask(self, system, prompt, timeout):
+                if len(self.requests) == 1:
+                    self.requests.append((system, json.loads(prompt), timeout))
+                    raise InferenceFailure("provider unavailable for this request")
+                return await super().ask(system, prompt, timeout)
+        chat = FailingChat([functions, [prop]])
+        self.assertEqual(asyncio.run(extract(self.bundle, chat, output=self.directory)), [prop])
+        saved = json.loads((self.directory / "extraction.json").read_text())
+        self.assertEqual(saved["inspected_functions"], [functions[1]])
+        self.assertEqual(saved["coverage_gaps"][0]["reason"], "infrastructure failure")
+        self.assertEqual(len(chat.requests), 3)
 
     def patch_fixture(self):
         self.bundle["signals"][0]["text"] = "Fix negative inputs without changing positive results."
@@ -304,10 +376,13 @@ class ExtractionTests(ScratchTest):
             {"properties": [], "coverage_gaps": {"bug_fix": "", "preservation": "Unavailable."}},
         ]
         for answer in answers:
-            with self.subTest(answer=answer), self.assertRaises(Abstain):
-                asyncio.run(extract(self.bundle, Chat([[self.function], answer]),
-                                    mode="patch", output=self.directory))
-            self.assertFalse(json.loads((self.directory / "extraction.json").read_text())["completed"])
+            with self.subTest(answer=answer):
+                self.assertEqual(asyncio.run(extract(self.bundle, Chat([[self.function], answer]),
+                                                    mode="patch", output=self.directory)), [])
+                saved = json.loads((self.directory / "extraction.json").read_text())
+                self.assertTrue(saved["completed"])
+                self.assertEqual(saved["inspected_functions"], [])
+                self.assertEqual(saved["coverage_gaps"][0]["reason"], INVALID)
 
     def test_ambiguous_or_missing_base_function_produces_explicit_context_gap(self):
         self.patch_fixture()

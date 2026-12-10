@@ -1259,6 +1259,14 @@ class TemplateTests(unittest.TestCase):
     def lock(self):
         return (self.template / "nfv-pr-review.lock.yml").read_text(encoding="utf-8")
 
+    def test_terminal_failure_channels_are_registered_without_allowing_duplicate_comments(self):
+        value = self.lock().split("GH_AW_VALIDATION_JSON: |", 1)[1].lstrip()
+        tools, _ = json.JSONDecoder().raw_decode(value)
+        self.assertEqual(tools["add_comment"]["defaultMax"], 1)
+        self.assertTrue(tools["add_comment"]["fields"]["body"]["required"])
+        self.assertTrue(tools["report_incomplete"]["fields"]["reason"]["required"])
+        self.assertEqual(tools["report_incomplete"]["fields"]["details"]["type"], "string")
+
     def test_budget_capture_supports_legacy_runtime_api(self):
         from dataclasses import asdict
         compiled = next(line.strip()[5:] for line in self.lock().splitlines()
@@ -2004,6 +2012,26 @@ class ExtractionInputTests(ScratchTest):
 
 
 class AuditTests(ScratchTest):
+    def test_extraction_coverage_requires_matching_completed_snapshot_and_proposals(self):
+        data = bundle()
+        proposals, captured = self.directory / "p.json", self.directory / "b.json"
+        proposals.write_text("[]")
+        captured.write_text(json.dumps(data))
+        out = self.directory / "out"
+        out.mkdir()
+        good = {"completed": True, "identity": data["identity"], "proposals": []}
+        for invalid in ([good], {**good, "completed": False},
+                        {**good, "identity": {**data["identity"], "head_sha": "f" * 40}},
+                        {**good, "proposals": [{}]}):
+            with self.subTest(invalid=invalid):
+                cli.save(out / "extraction.json", invalid)
+                with patch.dict(os.environ, {"NFV_BUNDLE": str(captured), "NFV_OUT": str(out)}), \
+                        patch("nfv_workflow.cli.run_general") as analyze:
+                    with self.assertRaisesRegex(Abstain, "Extraction evidence does not match"):
+                        audit(proposals, (6, 2, 60))
+                    analyze.assert_not_called()
+                self.assertFalse((out / "comment.md").exists())
+
     def test_infrastructure_errors_preserve_evidence_without_rendering_a_review(self):
         from unittest.mock import AsyncMock
         proposals, captured, out = (self.directory / name for name in ("p.json", "b.json", "out"))
