@@ -30,7 +30,8 @@ def admit(event, api, run_id, run_attempt=1):
         if (login == "github-actions[bot]" and "<!-- nfv-merged-pr:" in body
                 and any(tag in body for tag in (
                     "<!-- gh-aw-workflow-id: nfv-pr-review -->",
-                    "<!-- gh-aw-agentic-workflow: NFV PR reviewer,"))):
+                    "<!-- gh-aw-agentic-workflow: NFV PR reviewer,",
+                    "<!-- nfv-container-action -->"))):
             return False
         match = re.match(re.escape(prefix) + r"([1-9][0-9]*) -->", body)
         if match:

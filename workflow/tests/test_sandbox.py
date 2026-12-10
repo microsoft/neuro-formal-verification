@@ -15,7 +15,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-from nfv_workflow import sandbox
+from nfv_workflow import review, sandbox
 from nfv_workflow.cli import save
 from nfv_workflow.github import Abstain
 from nfv_workflow.outcomes import InferenceFailure, OUTCOMES
@@ -71,8 +71,8 @@ class SandboxTests(unittest.TestCase):
 
     def execute(self, extract=None, audit=None, submit=None, main=False):
         with patch.dict(os.environ, self.environment, clear=True), \
-                patch.object(sandbox, "propose", side_effect=extract or self.extract), \
-                patch.object(sandbox, "audit", side_effect=audit or self.audit), \
+                patch.object(review, "propose", side_effect=extract or self.extract), \
+                patch.object(review, "audit", side_effect=audit or self.audit), \
                 patch.object(sandbox.subprocess, "run", side_effect=submit or self.submit):
             if main:
                 self.stdout, self.stderr = io.StringIO(), io.StringIO()
