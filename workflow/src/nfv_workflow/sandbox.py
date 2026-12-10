@@ -5,16 +5,16 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-from .cli import audit, audit_limits, awf_provider, collection_status, load, propose, save, require_backend
+from .cli import audit_limits, awf_provider, collection_status, load, save
 from .github import Abstain
 from .outcomes import InfrastructureFailure, InferenceFailure
+from .review import run_review
 from .summary import review_summary
 
 
@@ -66,31 +66,13 @@ def review(status=None):
     bundle = load(env["NFV_BUNDLE"])
     if env.get("NFV_COLLECTION_STATUS") and collection["identity"] != bundle["identity"]:
         raise Abstain("Collection status does not match the captured bundle")
-    status["identity"] = bundle["identity"]
-    save(output / "bundle.json", bundle)
-    status["stage"] = "extraction"
-    require_backend()
-    proposals = asyncio.run(propose(bundle, env["NFV_MODEL"], intent_only=True, output=output))
-    extraction = load(output / "extraction.json")
-    if extraction.get("status") == "skipped":
-        status["diagnostic"] = extraction["diagnostic"]
+    summary = run_review(bundle, output, env["NFV_MODEL"], limits, status)
+    if summary.get("status") == "skipped":
         status["publication"] = "unconfirmed"
-        submit(output, "noop", {"message": "NFV skipped: " + extraction["diagnostic"]})
+        submit(output, "noop", {"message": "NFV skipped: " + summary["diagnostic"]})
         status["publication"] = "not_needed"
         return {"status": "skipped", "publication": "not_needed"}
-    if extraction.get("completed") is not True:
-        raise Abstain("Property extraction is incomplete")
-    proposals_path = output / "proposals.json"
-    save(proposals_path, proposals)
-    status["stage"] = "audit"
-    summary = audit(proposals_path, limits)
-    if summary["errors"] or load(output / "report.json").get("completed") is not True:
-        raise Abstain("NFV audit did not produce a complete error-free report")
-    status["analysis_completed"] = True
-    status["outcomes"] = summary["outcomes"]
     body = (output / "comment.md").read_text(encoding="utf-8")
-    if not body.strip():
-        raise Abstain("NFV audit produced an empty report")
     status["stage"] = "publication"
     status["publication"] = "unconfirmed"
     submit(output, "add_comment", {"body": body})

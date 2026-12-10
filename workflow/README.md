@@ -3,8 +3,8 @@ Licensed under the MIT License. -->
 
 # NFV PR reviewer
 
-A prototype **neuro-formal code reviewer** available through GitHub Agentic
-Workflows (AW) or a local Docker-backed coding-agent skill, based on
+A prototype **neuro-formal code reviewer** available through a container GitHub
+Action, GitHub Agentic Workflows (AW) or a local Docker-backed coding-agent skill, based on
 [*Neuro-Formal Verification: Agentic Language-Agnostic Formal Program Reasoning*](https://arxiv.org/abs/2608.21516).
 
 For each PR, NFV reads the change and its stated intent, selects
@@ -20,11 +20,12 @@ does not establish correctness.
 
 | Experience | Where it runs | Result | Get started |
 |---|---|---|---|
+| **Container GitHub Action** | GitHub Actions, using the published NFV image | Advisory PR comment and native evidence artifact | [Action setup](#container-github-action) |
 | **AW-based review** | GitHub Actions, automatically on eligible PRs | One evidence-linked PR comment | [AW setup](#aw-based-review) |
 | **Docker-based review** | Your machine, on request from a coding agent | Local Markdown report and native evidence | [Docker skill setup](#docker-based-review) |
 
-Both use the PR-review engine for intent/property extraction, model-validation,
-verification and witnessed refutation with Dafny or Lean. Docker review does
+All three use the PR-review engine for intent/property extraction, model-validation,
+verification and witnessed refutation with Dafny or Lean. Local Docker review does
 not require AW, Actions workflows or an NFV installation in the target
 repository. It does not run the nightly benchmark unless `--benchmark` is
 explicitly selected.
@@ -62,6 +63,87 @@ evidence, selected/omitted functions and per-function gaps; property evidence an
 the report label bug-fix versus preservation obligations. Extraction coverage
 does not establish that every regression or intended correction was checked.
 Benchmarks use their supplied properties and do not classify patches.
+
+## Container GitHub Action
+
+Use the root Action for automatic PR comments without installing AW, Python
+packages or verifier toolchains in your repository. It pulls the prebuilt Linux
+amd64 NFV image; it does not build an image or check out your code.
+
+Select a [published stable release](ONBOARDING.md#select-a-release) containing
+`action.yml` and a successful [container publication](MAINTAINER.md#publish-a-container).
+Replace `RELEASE_SHA` below with that release's full commit SHA. Older releases
+without the Action or its published image cannot be used; do not substitute a
+development branch or assume a moving `v1` alias exists.
+
+Add a dedicated `COPILOT_GITHUB_TOKEN` Actions secret for the approved inference
+account and this workflow as `.github/workflows/nfv.yml`:
+
+```yaml
+name: NFV
+on: {pull_request: {types: [opened, ready_for_review]}}
+permissions: {contents: read, pull-requests: write}
+concurrency: {group: "nfv-pr-review-${{ github.repository }}-${{ github.event.pull_request.number }}", cancel-in-progress: false}
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: microsoft/neuro-formal-verification@RELEASE_SHA
+        with: {copilot-token: "${{ secrets.COPILOT_GITHUB_TOKEN }}"}
+```
+
+**Running this workflow authorizes billable Copilot inference**, using
+`gpt-5.6-sol` by default. Configure a different approved `model` explicitly.
+Source access and PR comments use the job-scoped `github.token`, not the
+inference token. The Action currently supports PAT inference, not AW's
+organization-billing mode. Use a Linux amd64 runner with Docker and Python
+3.11+ (`ubuntu-latest` provides them); no checkout step is needed.
+
+Keep the installation PR draft while reviewing configuration. The Action skips
+installation PRs unless the invoking workflow already uses NFV in the immutable
+base snapshot. Merge first, then use a separately approved pilot PR.
+Do not install this alongside an active AW reviewer: choose one automatic entry
+point. Both share the PR-attempt reservation and the concurrency group shown
+above; keep that group and `cancel-in-progress: false` to serialize admission.
+
+Only same-repository, non-draft `opened` and `ready_for_review` events are
+eligible. Forks, pushes and other transitions do not start inference.
+Never use `pull_request_target`. As with AW, same-repository contributors must
+be trusted with workflow changes and repository secrets. Collection uses
+immutable event base/head blobs and saved intent, not later PR revisions.
+Failures consume an admitted attempt; explicit workflow reruns can retry it,
+but a completed report suppresses duplicate inference.
+
+| Input | Default | Purpose |
+|---|---|---|
+| `copilot-token` | Required | Dedicated credential for the approved inference account |
+| `github-token` | `${{ github.token }}` | Source access and PR-comment publication |
+| `model` | `gpt-5.6-sol` | Approved inference model |
+| `backend` | `dafny` | `dafny` or `lean`, both included in the image |
+| `review-mode` | `auto` | `auto`, `patch` or `general` property extraction |
+| `timeout-seconds` | `18000` | Wall-clock review budget, 60–21000 seconds; not a monetary cap |
+| `image` | Matching source-SHA image | Optional `ghcr.io/microsoft/neuro-formal-verification/nfv-local@sha256:…` digest from that release's publication |
+
+The Action checks the image's recorded source SHA against its own revision,
+then executes the inspected immutable image ID. A mismatched or unavailable
+image is an explicit operational failure, never a build-from-branch fallback.
+Only run data is mounted: not your checkout, home directory or Docker socket.
+
+The deterministic report is posted automatically and evidence is retained in
+the `nfv-evidence-RUN_ID-RUN_ATTEMPT` artifact, including interrupted native
+evidence when available. The Action is **advisory**: NFV refutations and
+operational failures never fail the PR check or submit approval/change-request
+reviews. Failures produce a warning, step summary and diagnostic PR comment
+when publication is available; `status` is `infrastructure_failure`, never
+`completed`. Other statuses are `completed` and `skipped`; `evidence-path`
+exposes the runner-local evidence directory. Artifact-upload or runner loss
+can prevent retention; inspect the run diagnostics. Never make NFV required
+or use its output to fail a required CI aggregator.
+
+The Action and AW share the foreground extraction, native review and report
+runner. AW additionally provides its source-context session, firewall,
+credential proxy and safe-output publication; the Action does not replicate
+those AW-specific controls.
 
 ## AW-based review
 

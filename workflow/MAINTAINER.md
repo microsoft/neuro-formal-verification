@@ -4,7 +4,7 @@ Licensed under the MIT License. -->
 # NFV PR reviewer maintainer guide
 
 For developers and maintainers working on NFV and its runtime.
-To review a PR, choose [AW-based or Docker-based review](README.md#choose-how-to-review-a-pr).
+To review a PR, choose the [container Action, AW or local Docker review](README.md#choose-how-to-review-a-pr).
 Installing the AW reviewer in a repository? Use [onboarding](ONBOARDING.md).
 Repository variables and secrets are in [configuration](REFERENCE.md).
 
@@ -43,7 +43,7 @@ NFV remains advisory, never a required merge check.
 
 ## Connected NFV workflows
 
-AW review, local review and the benchmark share the native PR-review engine,
+The container Action, AW review, local review and the benchmark share the native PR-review engine,
 but differ in input preparation and publication:
 
 ```mermaid
@@ -53,6 +53,8 @@ flowchart TD
   Context --> Manifest["Bounded file/symbol manifest"]
   Manifest --> Capture["Recapture immutable source blobs"]
   Capture --> Extract["Extract whole intended properties"]
+  Action["Container GitHub Action"] --> ActionAdmit["Shared admission and immutable snapshot"]
+  ActionAdmit --> Extract
 
   Local["Local skill: change + intent or PR URL"] --> LocalCapture["Capture immutable source blobs"]
   Hints["Optional context manifest"] -.-> LocalCapture
@@ -67,6 +69,7 @@ flowchart TD
   Proof --> Evidence["Native evidence and deterministic report"]
   Outcomes --> Evidence
   Evidence --> AWPublish["AW review: publish PR comment"]
+  Evidence --> ActionPublish["Container Action: advisory PR comment and artifact"]
   Evidence --> LocalReport["Local review: Markdown report only"]
 
   Bench["Frozen 206-entry benchmark"] --> Blind["Label-blinded cases + supplied specifications"]
@@ -80,6 +83,10 @@ flowchart TD
 
 Only the selected mode's output path runs. The benchmark skips PR intent
 extraction and repository-context gathering; it uses supplied specifications.
+The Action and AW share `nfv_workflow.review.run_review` for foreground
+extraction, native analysis and deterministic reporting. Admission and
+publication remain runtime-specific: AW retains its credential-free sandbox
+and safe outputs; the container Action uses the job-scoped token for comments.
 Only AW review runs the dedicated source-context agent. Local review accepts
 optional path/symbol hints, recaptured as immutable source rather than trusted
 prose contracts. Both Docker and AW support native Dafny and Lean pipelines.
@@ -155,6 +162,13 @@ Replace the example tag with the actual published release. Both original and
 triggering actors must have admin/maintain roles. Forks, drafts, prereleases,
 unrecognized roles and reruns are rejected. The tag is resolved to an immutable
 SHA in `dev` history with successful push CI, then checked again before pushing.
+
+For the root GitHub Action, publish an image from the same release commit that
+contains `action.yml` and its runtime. The Action pulls `sha-FULL_COMMIT_SHA`
+by default and checks the image's revision label before executing its immutable
+image ID. A GitHub release alone is insufficient: finish container publication
+and confirm public anonymous pulls before advertising that release for Action
+users. This workflow does not create or move a major-version alias such as `v1`.
 
 An isolated read-only job builds the Linux amd64 image from that released
 snapshot and smoke-tests Dafny, Lean and CLI help without network access or

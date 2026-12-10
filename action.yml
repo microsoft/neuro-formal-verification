@@ -1,0 +1,64 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+name: Neuro-formal PR review
+description: Review immutable PR source with Dafny or Lean in the published NFV container and post advisory comments.
+branding:
+  icon: check-circle
+  color: blue
+inputs:
+  github-token:
+    description: Job-scoped token for source access and PR comments (contents read, pull-requests write).
+    default: ${{ github.token }}
+  copilot-token:
+    description: Dedicated Copilot inference token; running this Action authorizes billable inference.
+    required: true
+  model:
+    description: Authorized Copilot model.
+    default: gpt-5.6-sol
+  backend:
+    description: Verification backend, dafny or lean.
+    default: dafny
+  review-mode:
+    description: Property extraction mode, auto, patch or general.
+    default: auto
+  timeout-seconds:
+    description: Review wall-clock limit, including collection and publication (60 through 21000).
+    default: "18000"
+  image:
+    description: Optional GHCR digest for this exact Action revision; otherwise use its published source-SHA image.
+    default: ""
+outputs:
+  status:
+    description: completed, skipped, or infrastructure_failure; this Action is advisory and does not fail the PR check.
+    value: ${{ steps.review.outputs.status || 'infrastructure_failure' }}
+  evidence-path:
+    description: Runner-local directory containing native evidence and operational diagnostics.
+    value: ${{ steps.review.outputs.evidence-path }}
+runs:
+  using: composite
+  steps:
+    - name: Review immutable PR snapshot
+      id: review
+      continue-on-error: true
+      shell: bash
+      env:
+        NFV_ACTION_PATH: ${{ github.action_path }}
+        NFV_ACTION_REF: ${{ github.action_ref }}
+        NFV_ACTION_REPOSITORY: ${{ github.action_repository }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        COPILOT_GITHUB_TOKEN: ${{ inputs.copilot-token }}
+        NFV_MODEL: ${{ inputs.model }}
+        NFV_BACKEND: ${{ inputs.backend }}
+        NFV_REVIEW_MODE: ${{ inputs.review-mode }}
+        NFV_ACTION_TIMEOUT: ${{ inputs.timeout-seconds }}
+        NFV_ACTION_IMAGE: ${{ inputs.image }}
+      run: python3 -I "$NFV_ACTION_PATH/workflow/action_runner.py"
+    - name: Retain NFV evidence and diagnostics
+      if: always() && steps.review.outputs.evidence-path != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: nfv-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ steps.review.outputs.evidence-path }}
+        if-no-files-found: error

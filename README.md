@@ -26,8 +26,8 @@ This repository provides two artefacts:
   [intent formalization](https://arxiv.org/abs/2603.17150), turning informal intent
   into checkable properties, drawing on research that uses semantic quality
   metrics to assess formalizations, and (b) neuro-formal verification, seeking proofs or
-  counterexamples in translated models. Run it with GitHub Agentic Workflows
-  or a local Docker-backed coding-agent skill.
+  counterexamples in translated models. Run it with a container GitHub Action,
+  GitHub Agentic Workflows or a local Docker-backed coding-agent skill.
   See the [neuro-formal code reviewer guide](workflow/README.md).
 
 As described in the [paper](https://arxiv.org/html/2608.21516#S1.SS1), the NFV
@@ -59,19 +59,21 @@ not automatically to the source code.
 
 | How to use NFV | Get started |
 |---|---|
+| **GitHub Action:** a small workflow pulls the published container and posts advisory PR comments | [Container Action setup](workflow/README.md#container-github-action) |
 | **AW-based:** automatic reviews in GitHub Actions, with an evidence-linked PR comment | [AW reviewer setup](workflow/README.md#aw-based-review) |
 | **Docker-based:** ask your coding agent to review a PR locally, without AW or Actions; retrieve a local Markdown report | [Docker skill setup and PR review](workflow/README.md#docker-based-review) |
 
-Both use the same reviewer engine for intent/property extraction, verification
-and witnessed refutation. Docker review does not install a workflow in the
+All three use the same reviewer engine for intent/property extraction, verification
+and witnessed refutation. Local Docker review does not install a workflow in the
 target repository or publish results automatically.
 
 ## Verification backends
 
-The PR reviewer supports **Dafny (default)** and **Lean**. For AW, choose either
+The PR reviewer supports **Dafny (default)** and **Lean**. For the container
+Action, set the `backend` input. For AW, choose either
 during [setup](workflow/ONBOARDING.md) or through the repository variable
 `NFV_BACKEND`; the installed workflow provisions the selected verifier
-automatically. For Docker review, select `--backend dafny` or `--backend lean`;
+automatically. For local Docker review, select `--backend dafny` or `--backend lean`;
 the dependency image includes both toolchains.
 
 | Backend | Verifier | Proof checking |
@@ -79,7 +81,7 @@ the dependency image includes both toolchains.
 | `dafny` (default) | Dafny 4.11.0 / Z3 4.12.1 | SMT-based verification |
 | `lean` | Lean 4.19.0 / bundled Std | Kernel-checked proofs with axiom inspection |
 
-Both verify the complete property first, then try witnessed refutation on the
+Both backends verify the complete property first, then try witnessed refutation on the
 same frozen model if verification is inconclusive. Neither silently falls back
 to the other or treats proof failure as correctness. See the
 [reviewer guide](workflow/README.md#choose-a-review-backend) for capabilities and
