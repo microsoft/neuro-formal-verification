@@ -3,7 +3,7 @@ Licensed under the MIT License. -->
 
 # Neuro-Formal Verification
 
-[![nfv-micro-bench: latest completed full 206-entry run, preferring Dafny/GPT-5.6](https://microsoft.github.io/neuro-formal-verification/benchmark.svg)](https://github.com/microsoft/neuro-formal-verification/discussions/76)
+[![nfv-micro-bench: latest completed full 206-entry run, preferring Dafny/GPT-5.6](https://microsoft.github.io/neuro-formal-verification/benchmark.svg)](https://microsoft.github.io/neuro-formal-verification/dashboard.html)
 
 Read the blog: [Neuro-Formal Code Review: Can Proofs Help Enforce Intent at Scale?](https://risemsr.github.io/blog/2026-11-18-neuro-formal-code-review/).
 

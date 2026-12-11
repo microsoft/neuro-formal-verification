@@ -40,7 +40,7 @@ INFRASTRUCTURE = "infrastructure_failure"
 PREDICTIONS = (*LABELS, "abstain", INFRASTRUCTURE)
 CASE_ID = re.compile(r"case-[a-f0-9]{32}")
 USAGE_FIELDS = ("api_calls", "input_tokens", "output_tokens", "nano_aiu")
-DASHBOARD_TITLE = "Nightly nfv-micro-bench evaluation dashboard"
+DASHBOARD_TITLE = "NFV benchmark dashboard"
 ARCHIVE_TITLE = "Nightly nfv-micro-bench evaluation archive"
 BACKENDS = ("dafny", "lean")
 LEAN_EVIDENCE_PROTOCOL = "native-lean-pr-review-v1"
@@ -563,7 +563,7 @@ def summarize(prepared, evidence, output, workers_succeeded=True, usage_director
     return summary
 
 
-def render(summary):
+def render(summary, *, compact=False):
     run = summary["run"]
     total = run["total"]
     kind = "five-entry pilot" if total == 5 else "sweep"
@@ -579,8 +579,32 @@ def render(summary):
              f"native outcomes **{summary['evaluated']}**, infrastructure failures "
              f"**{summary.get('infrastructure_failures', 0)}**. "
              + ("Evidence is retained in the local run directory." if local
-                else f"[Run and evidence artifacts]({url})."), "",
-             f"NFV `{text(run['release_sha'])}`; backend `{text(run.get('backend', 'dafny'))}`; "
+                else f"[Run and evidence artifacts]({url})."), ""]
+    metrics = [f"**Overall accuracy:** {summary['accuracy']:.2%} ({summary['matched']}/{total}).",
+               f"**Coverage:** {summary['coverage']:.2%} ({summary['decisive']}/{total}).",
+               "**Accuracy among decisive results:** " + ("N/A." if answered is None else f"{answered:.2%}.")]
+    if compact:
+        credits = summary.get("ai_credits")
+        amount = credits.get("total") if credits is not None else None
+        date = utc_date(summary.get("publication_run_created_at", run["started_at"])).strftime("%Y-%m-%d")
+        lines += [f"{text(date)} | `{text(run.get('backend', 'dafny'))}` / `{text(run['model'])}`", "",
+                  "| Accuracy | Precision | Coverage | AIC |", "|---:|---:|---:|---:|",
+                  f"| {percentage(summary['accuracy'])} | {percentage(answered)} | "
+                  f"{percentage(summary['coverage'])} | "
+                  + ("unavailable" if amount is None else f"{amount:.5f}") + " |", ""]
+        if credits is not None and not credits["complete"]:
+            lines += ["**Incomplete credit accounting:** missing credits are unavailable, not zero."]
+        if total == 5:
+            lines += ["Five-entry pilot only; this is not a full-dataset accuracy estimate."]
+        if summary["errors"]:
+            lines += [f"**Operational failures:** {len(summary['errors'])}; diagnostics below."]
+        if summary.get("verifier_crashes"):
+            lines += [f"**Isolated verifier crashes: {summary['verifier_crashes']}.**"]
+        lines += ["Precision = decisive accuracy; AIC is recorded usage, not an invoice. "
+                  "Results are model-conditional, not source-correctness proofs or confirmed source bugs. "
+                  f"[Methodology](https://github.com/{run['repository']}/blob/dev/paper/LEADERBOARD.md).",
+                  "", "<details><summary>Run details and diagnostics</summary>", ""]
+    lines += [f"NFV `{text(run['release_sha'])}`; backend `{text(run.get('backend', 'dafny'))}`; "
              f"model `{text(run['model'])}`; personal PAT billing.",
              f"Dataset SHA-256: `{text(run['dataset_sha256'])}`.",
              f"Started: {text(run['started_at'])}; finished: {text(summary['finished_at'])}.", "",
@@ -591,16 +615,15 @@ def render(summary):
         cells = summary["matrix"][label]
         lines.append(f"| {label} | {cells['correct']} | {cells['incorrect']} | {cells['abstain']} | "
                      f"{cells.get(INFRASTRUCTURE, 0)} |")
-    lines += ["", f"**Overall accuracy:** {summary['accuracy']:.2%} ({summary['matched']}/{total}).",
-              f"**Coverage:** {summary['coverage']:.2%} ({summary['decisive']}/{total}).",
-              "**Accuracy among decisive results:** " + ("N/A." if answered is None else f"{answered:.2%}."),
-              "", "Verification proof -> correct; otherwise witnessed refutation proof -> incorrect; otherwise abstain.",
-              "Infrastructure failures are terminal operational results, not formal verdicts or proof-search abstentions; "
-              "they remain in the full denominator and do not prevent later entries from running.",
-              "Repository-context collection, assumption/failure minimization, shorter-property generation and candidate-fix generation are disabled.",
-              "This evaluates the shared PR classifier with supplied specifications, not PR intent extraction or the paper pipeline.",
-              "Results concern translated models under stated assumptions, not confirmed source bugs or source-correctness proofs. "
-              "Ground-truth labels are the original benchmark labels; disagreements require triage.", ""]
+    if not compact:
+        lines += ["", *metrics,
+                  "", "Verification proof -> correct; otherwise witnessed refutation proof -> incorrect; otherwise abstain.",
+                  "Infrastructure failures are terminal operational results, not formal verdicts or proof-search abstentions; "
+                  "they remain in the full denominator and do not prevent later entries from running.",
+                  "Repository-context collection, assumption/failure minimization, shorter-property generation and candidate-fix generation are disabled.",
+                  "This evaluates the shared PR classifier with supplied specifications, not PR intent extraction or the paper pipeline.",
+                  "Results concern translated models under stated assumptions, not confirmed source bugs or source-correctness proofs. "
+                  "Ground-truth labels are the original benchmark labels; disagreements require triage.", ""]
     if "publication_run_created_at" in summary:
         lines += [f"Actions run created (UTC): {text(summary['publication_run_created_at'])}.", ""]
     if total == 5:
@@ -654,6 +677,8 @@ def render(summary):
                   for key, value in summary["recorded_usage"].items())
         if summary["recorded_usage"] is not None else "unavailable."),
         f"Missing entries remain in the denominator of {total}. Runtime and usage may be incomplete after interruption."]
+    if compact:
+        lines += ["", "</details>"]
     return "\n".join(lines) + "\n"
 
 
@@ -760,7 +785,7 @@ def statistics_marker(summary):
 def statistics_body(summary):
     saved = {key: value for key, value in summary.items() if key != "rows"}
     encoded = base64.b64encode(json.dumps(saved, sort_keys=True).encode()).decode("ascii")
-    return (render(summary) + f"\nPublication attempt: `{summary['run']['sweep_id']}`.\n"
+    return (render(summary, compact=True) + f"\nPublication attempt: `{summary['run']['sweep_id']}`.\n"
             + statistics_marker(summary) + f"\n<!-- nfv-benchmark-statistics:{encoded} -->\n")
 
 
@@ -825,11 +850,9 @@ def percentage(value):
 def dashboard_body(repo, records, archives, legacy):
     records = selected_records(records)
     complete = featured_records(records)
-    lines = [f"<!-- nfv-benchmark-dashboard:{repo} -->", f"# {DASHBOARD_TITLE}", "",
-             "Latest completed full **206-entry** run per backend/model, with Dafny first and "
-             "GPT-5.6 first within each backend; pilots and interrupted sweeps never replace them. "
-             "Completed runs retain explicit infrastructure failures in the denominator.",
-             "Precision means accuracy among decisive results, not incorrect-class precision.", ""]
+    lines = [f"<!-- nfv-benchmark-dashboard:{repo}:compact -->", f"# {DASHBOARD_TITLE}", "",
+             "Latest full **206-entry** results per backend/model; Dafny and GPT-5.6 first. "
+             "Precision = decisive accuracy; infrastructure failures stay in the denominator.", ""]
 
     def row(record):
         summary, url = record
@@ -853,7 +876,8 @@ def dashboard_body(repo, records, archives, legacy):
               "|---|---|---:|---:|---:|---:|---|---|---|---|"]
     lines += ["## Latest completed full runs", ""]
     lines += header + [row(record) for record in complete] if complete else ["No completed full run has been archived yet."]
-    lines += ["", "## Recent runs", "", *header]
+    lines += ["", "<details><summary>Recent runs and archives</summary>", "",
+              "## Recent runs", "", *header]
     lines += [row(record) for record in records[:12]]
     lines += ["", "## Monthly archives", "",
               "Full statistics persist in immutable run/attempt comments, independently of expiring artifacts.",
@@ -862,9 +886,10 @@ def dashboard_body(repo, records, archives, legacy):
     if legacy:
         lines += ["", "## Legacy per-run reports", "", "Existing reports are preserved unchanged.", ""]
         lines += [f"- [{text(item['title'])}]({item['url']})" for item in legacy]
-    lines += ["", "Results concern translated models under stated assumptions, not confirmed source bugs "
-              "or proofs of source correctness. AIC is recorded usage, not an invoice.",
-              "Evidence artifacts expire; the statistics above and monthly comments do not."]
+    lines += ["", "</details>", "",
+              "Model-conditional results, not source-correctness proofs or confirmed source bugs. "
+              f"[Methodology](https://github.com/{repo}/blob/dev/paper/LEADERBOARD.md). "
+              "AIC is recorded usage, not an invoice."]
     return "\n".join(lines) + "\n"
 
 
@@ -950,7 +975,7 @@ def publish(summary, api, repo, category):
         raise Abstain("Benchmark publication repository changed")
     repo_id, category_id = publication_target(api, repo, category)
     discussions, archives, records, archived, legacy = archived_statistics(api, repo)
-    dashboard = marked_item(discussions, f"<!-- nfv-benchmark-dashboard:{repo} -->")
+    dashboard = marked_item(discussions, f"<!-- nfv-benchmark-dashboard:{repo}:compact -->")
     run = summary["run"]
     run_id = run["run_id"]
     if not re.fullmatch(r"[1-9]\d*", str(run_id)):
@@ -974,10 +999,12 @@ def publish(summary, api, repo, category):
         records.append((summary, comment["url"]))
     body = dashboard_body(repo, records, archives, legacy)
     if dashboard is None:
+        previous = marked_item(discussions, f"<!-- nfv-benchmark-dashboard:{repo} -->")
         dashboard = create_discussion(
             api, repo_id, category_id, DASHBOARD_TITLE,
-            f"<!-- nfv-benchmark-dashboard:{repo} -->\n# {DASHBOARD_TITLE}\n\n"
-            "Generated dashboard snapshots are appended in the comments below. "
+            f"<!-- nfv-benchmark-dashboard:{repo}:compact -->\n# {DASHBOARD_TITLE}\n\n"
+            + (f"[Previous dashboard and history]({previous['url']}).\n\n" if previous else "")
+            + "Compact nightly snapshots appear in the comments below. "
             "The original post and earlier snapshots are never edited.\n")
     marker = f"<!-- nfv-benchmark-dashboard-snapshot:{repo}:{run['sweep_id']}:{digest(body)} -->"
     if marked_item(discussion_comments(api, dashboard["id"]), marker) is None:
@@ -988,7 +1015,7 @@ def publish(summary, api, repo, category):
 def refresh_dashboard(api, repo):
     repo = repository(repo)
     discussions, archives, records, _, legacy = archived_statistics(api, repo)
-    dashboard = marked_item(discussions, f"<!-- nfv-benchmark-dashboard:{repo} -->")
+    dashboard = marked_item(discussions, f"<!-- nfv-benchmark-dashboard:{repo}:compact -->")
     if dashboard is None:
         raise Abstain("No benchmark dashboard exists to refresh")
     body = dashboard_body(repo, records, archives, legacy)

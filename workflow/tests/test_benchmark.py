@@ -71,7 +71,7 @@ class PublicationAPI:
 
     def dashboard_body(self):
         dashboard = next(item for item in self.discussions
-                         if f"<!-- nfv-benchmark-dashboard:{REPO} -->" in item["body"].splitlines())
+                         if f"<!-- nfv-benchmark-dashboard:{REPO}:compact -->" in item["body"].splitlines())
         return self.comments[dashboard["id"]][-1]["body"]
 
     def graphql(self, query, variables):
@@ -1164,6 +1164,61 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn("| Model | Backend | NFV SHA |", api.dashboard_body())
         self.assertIn("| test-model | dafny |", api.dashboard_body())
 
+    def test_compact_nightly_post_keeps_warnings_visible_and_statistics_unchanged(self):
+        summary = benchmark.summarize(self.prepared, self.evidence, self.directory / "stats")
+        summary.update(infrastructure_failures=2, verifier_crashes=1,
+                       publication_run_created_at="2026-11-13T03:00:00+00:00")
+        summary["ai_credits"] = {"complete": False, "total": None, "inference": 1.25,
+                                 "threat_detection": None, "shards_observed": 1,
+                                 "shards_expected": 26, "recorded_subtotal": 1.25}
+        summary["run"]["model"] = '<script>alert("model")</script>'
+        original = copy.deepcopy(summary)
+        body = benchmark.statistics_body(summary)
+        visible, details = body.split("<details>", 1)
+        self.assertLess(len(visible), 1500)
+        self.assertLessEqual(len(visible.splitlines()), 20)
+        for warning in ("PARTIAL sweep", "infrastructure failures **2**",
+                        "Incomplete credit accounting", "Operational failures",
+                        "Isolated verifier crashes: 1", "model-conditional"):
+            self.assertIn(warning, visible)
+        self.assertIn("| Accuracy | Precision | Coverage | AIC |", visible)
+        self.assertIn("&lt;script&gt;", visible)
+        self.assertNotIn("<script>", body)
+        self.assertNotIn("Repository-context collection", body)
+        for detail in ("Ground-truth label", RELEASE, self.dataset_hash,
+                       "**Verdict counts:**", "**Recorded inference usage", "</details>"):
+            self.assertIn(detail, details)
+        comment = {"body": body, "author": {"login": "github-actions[bot]", "__typename": "Bot"}}
+        self.assertEqual(benchmark.saved_statistics(comment, REPO),
+                         {key: value for key, value in summary.items() if key != "rows"})
+        self.assertEqual(summary, original)
+
+    def test_compact_dashboard_starts_new_thread_and_preserves_previous_history(self):
+        summary = benchmark.summarize(self.prepared, self.evidence, self.directory / "stats")
+        api = PublicationAPI()
+        benchmark.publish(summary, api, REPO, "General")
+        old = api.discussions[1]
+        old["body"] = old["body"].replace(f"nfv-benchmark-dashboard:{REPO}:compact",
+                                         f"nfv-benchmark-dashboard:{REPO}")
+        old["title"] = "Original dashboard"
+        previous = copy.deepcopy((api.discussions, api.comments))
+        url = benchmark.publish(summary, api, REPO, "General")
+        self.assertEqual(len(api.discussions), 3)
+        self.assertEqual(api.discussions[:2], previous[0])
+        for discussion_id, comments in previous[1].items():
+            self.assertEqual(api.comments[discussion_id], comments)
+        self.assertNotEqual(url, old["url"])
+        self.assertIn(f"[Previous dashboard and history]({old['url']})", api.discussions[2]["body"])
+        visible, history = api.dashboard_body().split("<details>", 1)
+        self.assertNotIn("## Recent runs", visible)
+        self.assertNotIn("## Monthly archives", visible)
+        self.assertIn("## Recent runs", history)
+        self.assertIn("## Monthly archives", history)
+        self.assertIn("</details>", history)
+        original = copy.deepcopy((api.discussions, api.comments))
+        self.assertEqual(benchmark.publish(summary, api, REPO, "General"), url)
+        self.assertEqual((api.discussions, api.comments), original)
+
     def test_dashboard_precision_matches_archived_decisive_accuracy(self):
         summary = benchmark.summarize(self.prepared, self.evidence, self.directory / "stats")
         cases = [
@@ -1189,9 +1244,7 @@ class BenchmarkTests(unittest.TestCase):
                 api = PublicationAPI()
                 benchmark.publish(summary, api, REPO, "General")
                 body = api.comments["discussion-1"][0]["body"]
-                self.assertIn(
-                    "**Accuracy among decisive results:** "
-                    + ("N/A." if precision == "N/A" else f"{precision}."), body)
+                self.assertIn(f"| {accuracy} | {precision} |", body)
                 self.assertIn(f"| {accuracy} | {precision} |", api.dashboard_body())
 
     def test_card_renders_archived_metrics_safely_without_writes_or_inference(self):
@@ -1376,7 +1429,7 @@ class BenchmarkTests(unittest.TestCase):
         api = PublicationAPI()
         benchmark.publish(summary, api, REPO, "General")
         archive, dashboard = api.discussions
-        self.assertEqual(dashboard["title"], "Nightly nfv-micro-bench evaluation dashboard")
+        self.assertEqual(dashboard["title"], "NFV benchmark dashboard")
         self.assertEqual(archive["title"], "Nightly nfv-micro-bench evaluation archive - November 2026")
         archive["title"] = "Custom monthly archive"
         dashboard["title"] = "Custom pinned dashboard"

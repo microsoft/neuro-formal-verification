@@ -829,13 +829,20 @@ correspondence or authorship.
 
 ### Dashboard and historical archives
 
-The **Nightly nfv-micro-bench evaluation dashboard** Discussion receives generated
+The **NFV benchmark dashboard** Discussion receives generated
 dashboard snapshots as new comments. Read its **newest snapshot comment**, not
 the original post, for the latest completed full run per backend/model and recent
 runs, with metrics, AIC, model, UTC date, exact NFV commit and evidence links.
-Pin the Discussion manually through GitHub's Discussion menu.
+The publisher creates a compact dashboard thread on its first publication,
+linking the previous dashboard without editing its post or comments.
+Pin the new Discussion manually through GitHub's Discussion menu; the public
+API does not expose a pin mutation.
 
 The dashboard lists Dafny before Lean and GPT-5.6 first within each backend.
+Recent runs, monthly archives and legacy links are collapsed. New monthly
+statistics comments keep status, metrics and warnings visible, with run metadata,
+counts and diagnostics collapsed. Methodology links replace repeated explanations;
+the complete machine-readable statistics and existing comments remain unchanged.
 Dashboard and site tables expose the backend separately from the inference model;
 legacy records without a backend field are Dafny. An Actions publisher can append
 a refreshed snapshot from existing archives with
@@ -877,12 +884,16 @@ archives. The README card uses the first result in the dashboard's latest
 completed full 206-entry runs: Dafny/GPT-5.6 when available, otherwise another Dafny result,
 then Lean (GPT-5.6 first, otherwise the most recent configuration).
 The leaderboard selects best historical completed full results.
-It publishes `index.html`, `leaderboard.json` and the existing `benchmark.svg`
+It publishes `index.html`, `leaderboard.json`, `dashboard.html` and `benchmark.svg`
 in one Pages artifact. Each tool/backend/model's highest-F1 completed full run
 or successful attempt enters the ranking, with coverage then recency breaking ties.
 Its date, NFV commit and budgets remain visible. The page and downloadable data have
 no run-history listing; older runs remain in Actions and Discussion archives.
 Pilots and partial failures cannot downgrade completed full results.
+The README card's `dashboard.html` link follows the compact dashboard thread,
+falling back to the previous dashboard before migration. The card's metrics
+continue to come from the validated monthly archives, not rendered Discussion
+text.
 The table ranks by F1 using agreement as recall and decisive accuracy as
 precision. Raw verdict counts stay in the downloadable data; estimated USD
 cost uses 100 AIC per dollar. Only one selected result per configuration is listed.
