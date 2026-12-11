@@ -192,9 +192,11 @@ def render_site(data):
     def link(url, label):
         return f'<a href="{escape(url, quote=True)}">{escape(str(label))}</a>'
 
-    def table(rows):
+    def table(rows, *, supplementary=False):
         headers = ["Rank", "System / model", "Backend", "F1", "Recall\n(agreement)",
                    "Precision\n(decisive accuracy)", "Infra failures", "Est. cost", "Evidence"]
+        if supplementary:
+            headers.insert(3, "Budget profile")
         body = []
         for index, row in enumerate(rows, 1):
             run = row["run"]
@@ -220,6 +222,8 @@ def render_site(data):
                 f'Elapsed: {row["elapsed_seconds"] / 60:.1f} min</p>'
                 + f'<p>{escape(row["evidence_validation"])}</p>'
                 + f"<pre>{limits}</pre></div></details>"]
+            if supplementary:
+                cells.insert(3, escape(row["budget_profile"]))
             body.append(f'<tr data-backend="{row["backend"]}">'
                         + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
         return ('<div class="scroll"><table><thead><tr>'
@@ -228,37 +232,38 @@ def render_site(data):
                 + "</tr></thead><tbody>" + "".join(body) + "</tbody></table></div>")
 
     extended = data.get("extended_leaderboard", [])
-    extended_board = ""
-    if extended:
-        extended_board = (
-            '<section id="extended-lean" class="board"><div class="board-head">'
-            '<h2>Supplementary Lean results &mdash; extended budget</h2>'
-            '<span class="pill">Outside the official leaderboard</span></div>'
-            '<p class="board-description">Separate higher-budget Opus 5.5 and GPT-5.6 results; not part of the '
-            'official matched-budget leaderboard above. Twelve draft repairs, twelve verification repairs, '
-            'twelve refutation repairs for one witness; 120-second verifier calls, '
-            '1,200-second model calls and 9,000 seconds per entry. '
-            'Native PR-reviewer evidence, not an imported core-runner experiment.</p>'
-            + table(extended) + '</section><p class="note">The larger allowance is not a monetary '
-            'cap. Expand Details for recorded limits and provenance.</p>')
-
     roofline = data.get("roofline_leaderboard", [])
-    roofline_board = ""
-    if roofline:
-        roofline_board = (
-            '<section id="roofline-lean" class="board"><div class="board-head">'
-            '<h2>Supplementary Lean / Opus 5.5 roofline experiment</h2>'
+    supplementary_board = ""
+    if extended or roofline:
+        rows = [{**row, "budget_profile": profile}
+                for profile, results in (("Extended", extended), ("Roofline", roofline))
+                for row in results]
+        rows.sort(key=lambda row: (-row["f1"], -row["coverage"],
+                                  -bench.utc_date(row["publication_run_created_at"]).timestamp(),
+                                  -int(row["run"]["run_id"]), -bench.publication_attempt(row)))
+        supplementary_board = (
+            '<section id="extended-lean" class="board">'
+            + ('<span id="roofline-lean"></span>' if roofline else "")
+            + '<div class="board-head"><h2>Supplementary Lean results</h2>'
             '<span class="pill">Outside the official leaderboard</span></div>'
-            '<p class="board-description">One-off high-budget experiment: twenty draft repairs, '
+            '<p class="board-description">Extended-budget and roofline runs, ordered by F1, then coverage '
+            'and recency. Budgets differ: these scores are not budget-matched and never displace '
+            'the official leaderboard or README card. Expand Details for each run&apos;s limits and provenance.</p>'
+            + table(rows, supplementary=True)
+            + '<details class="board-description"><summary>Budget profiles</summary>'
+            '<p><strong>Extended:</strong> Opus 5.5 and GPT-5.6; twelve draft repairs, '
+            'twelve verification repairs, twelve refutation repairs for one witness; '
+            '120-second verifier calls, 1,200-second model calls and 9,000 seconds per entry.</p>'
+            '<p><strong>Roofline:</strong> One-off Lean / Opus 5.5 experiment; twenty draft repairs, '
             'thirty verification repairs, thirty refutation repairs across five witnesses; '
             '600-second verifier calls, 3,600-second model calls and 18,000 seconds per entry. '
-            'Assumption minimization disabled. Requested medium reasoning effort and '
+            'Requested medium reasoning effort and '
             '64,000 output tokens including reasoning; provider acceptance does not establish '
-            'that these requests are fully honored. Unchanged native model, domain and witness checks. '
-            'Only completed 206-entry runs with this exact profile appear here.</p>'
-            + table(roofline) + '</section><p class="note">An experimental operating point, '
-            'not a demonstrated upper bound or a monetary cap. Infrastructure failures remain '
-            'in the full denominator; incomplete cost accounting is unavailable, not zero.</p>')
+            'that these requests are fully honored. Not a demonstrated upper bound.</p>'
+            '<p>Both profiles disable assumption minimization and retain unchanged native model, domain '
+            'and witness checks. Only completed 206-entry native PR-reviewer runs matching each profile '
+            'appear here. The allowances are not monetary caps. Infrastructure failures remain in the full '
+            'denominator; incomplete cost accounting is unavailable, not zero.</p></details></section>')
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -359,8 +364,7 @@ Rankings use F1, then coverage and recency. All entries use the full benchmark.<
 proofs of source correctness or confirmed source bugs. Entries use the PR-reviewer pipeline;
 matching budgets do not establish equivalent source modeling across commits or backends.
 Expand Details for provenance.</p>
-{extended_board}
-{roofline_board}
+{supplementary_board}
 <details id="metrics" class="methodology"><summary>About the benchmark &amp; scoring</summary>
 <p>206 Python programs, their docstrings and complete supplied postconditions.
 Inherited correct/incorrect labels are not independently proved ground truth.
@@ -382,7 +386,8 @@ missing accounting is unavailable, not zero.</p>
 {link(home + "/blob/dev/paper/DATA_PROVENANCE.md", "attribution")}.</p>
 <p>Best historical scores may come from older NFV versions. Pilots, incomplete runs and independent
 verification/refutation sweeps are excluded. Only native Dafny/Lean PR-reviewer results are ranked;
-core-runner experiments are not imported. The supplementary extended-budget Lean section is
+core-runner experiments are not imported. The supplementary Lean section combines extended-budget
+and roofline runs with labeled profiles; it is
 explicitly outside the default budget and never displaces a default-budget result.
 The matched-budget ranking requires both backends to record:
 six syntax repairs, five verification repairs, ten refutation repairs across five witness candidates,

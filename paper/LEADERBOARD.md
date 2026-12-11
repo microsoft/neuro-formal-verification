@@ -49,7 +49,12 @@ New runs record a shared request policy of 64,000 output tokens, including
 reasoning, at medium effort through the configured Copilot provider. Requested
 headroom does not establish that different providers honor the same output limit.
 
-An **extended-budget Lean bucket for Opus 5.5 and GPT-5.6** appears below the official default ranking when a
+One **supplementary Lean table** combines extended-budget and roofline runs below
+the official default ranking. Rows identify their budget profile and are ordered
+by F1, coverage and recency; their budgets differ, so these are not budget-matched
+comparisons. Profile selection and downloadable data remain separate.
+
+The **extended-budget Lean profile for Opus 5.5 and GPT-5.6** appears when a
 completed native run matches its separately recorded profile: twelve draft
 repairs, twelve verification repairs, twelve refutation repairs for one witness,
 120 seconds per verifier call, 1,200 seconds per model call and 9,000 seconds per
@@ -63,7 +68,7 @@ equivalent modeling, proof search or cost.
 
 ### One-off roofline result
 
-The supplementary **Lean / Opus 5.5 roofline** section records the
+The **Roofline** rows in the supplementary Lean table record the
 [206-entry AW experiment](https://github.com/microsoft/neuro-formal-verification/actions/runs/48293387771)
 and its [complete statistics and evidence](https://github.com/microsoft/neuro-formal-verification/discussions/111#discussioncomment-20266652).
 Its fixed profile uses 20 draft repairs, 30 verification repairs, 30 refutation
