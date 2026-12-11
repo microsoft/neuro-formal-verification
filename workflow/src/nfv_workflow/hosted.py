@@ -17,11 +17,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from .github import Abstain, GitHub, collect_pull_request, repository, sha
 
 CONSENT_PATH = ".github/nfv-consent.json"
+REGISTRY_PATH = ".github/nfv-hosted-repositories.json"
 STATE_BRANCH = "nfv-hosted-state"
 STATE_PATH = "hosted-state.json"
 MONTHLY_AIC = 1_000_000
@@ -51,14 +52,15 @@ def unique_object(pairs):
     return result
 
 
-def consent(api, name, expected_id=None):
-    """Read only the current default branch, never a PR's consent file."""
+def default_branch_blob(api, name, path, *, require_public=False, expected_id=None):
     name = repo_name(name)
     meta = api.request(f"repos/{name}")
-    if (meta.get("private") is not False or meta.get("archived") is not False
+    if meta.get("full_name", "").lower() != name.lower():
+        raise Abstain("Repository identity could not be verified")
+    if require_public and (
+            meta.get("private") is not False or meta.get("archived") is not False
             or meta.get("disabled") is True
             or type(meta.get("id")) is not int or meta["id"] < 1
-            or meta.get("full_name", "").lower() != name.lower()
             or (expected_id is not None and meta["id"] != expected_id)):
         raise Abstain("Public active repository identity could not be verified")
     branch = meta.get("default_branch")
@@ -71,66 +73,79 @@ def consent(api, name, expected_id=None):
         repository(owner:$owner,name:$repo) {
           object(expression:$expression) { ... on Blob { text byteSize } }
         }
-      }""", {"owner": owner, "repo": repo, "expression": f"{revision}:{CONSENT_PATH}"})
-    record = (result.get("repository") or {}).get("object")
+      }""", {"owner": owner, "repo": repo, "expression": f"{revision}:{path}"})
+    return meta, revision, (result.get("repository") or {}).get("object")
+
+
+def blob_json(record, limit, label):
+    if (not isinstance(record, dict)
+            or type(record.get("byteSize")) is not int
+            or not 0 <= record["byteSize"] <= limit
+            or not isinstance(record.get("text"), str)):
+        raise Abstain(f"{label} must be a UTF-8 JSON file of at most {limit} bytes")
+    try:
+        return json.loads(record["text"], object_pairs_hook=unique_object)
+    except ValueError as exc:
+        raise Abstain(f"Invalid {label} JSON: {exc}") from exc
+
+
+def consent(api, name, expected_id=None):
+    """Read only the current default branch, never a PR's consent file."""
+    meta, revision, record = default_branch_blob(
+        api, name, CONSENT_PATH, require_public=True, expected_id=expected_id)
     if record is None:
         return None
-    if (type(record.get("byteSize")) is not int or record["byteSize"] > 4096
-            or not isinstance(record.get("text"), str)):
-        raise Abstain("Consent must be a UTF-8 JSON file of at most 4096 bytes")
-    try:
-        value = json.loads(record["text"], object_pairs_hook=unique_object)
-    except ValueError as exc:
-        raise Abstain(f"Invalid consent JSON: {exc}") from exc
+    value = blob_json(record, 4096, "Consent")
     if (not isinstance(value, dict)
             or set(value) != {"repository", "delivery", "if_merged"}
             or value["repository"] != meta["full_name"]
             or value["delivery"] not in ("pr-comment", "issue", "both")
             or value["if_merged"] not in ("issue", "skip")):
         raise Abstain("Consent requires matching repository, delivery and if_merged; no other fields")
-    return {**value, "repository_id": meta["id"], "consent_sha": revision,
+    branch = quote(meta["default_branch"], safe="/")
+    link = f"https://github.com/{meta['full_name']}/blob/{branch}/{CONSENT_PATH}"
+    return {**value, "repository_id": meta["id"], "consent_sha": revision, "consent_url": link,
             "has_issues": meta.get("has_issues") is True}
 
 
-def nominations(api, host, number):
-    owner, repo = repo_name(host).split("/")
+def registry(api, host, number):
+    """Only moderator-maintained default-branch records can enroll repositories."""
+    host = repo_name(host)
     if type(number) is not int or number < 1:
         raise Abstain("Expected a signup discussion number")
-    names, cursor = set(), None
-    for _ in range(10):
-        data = api.graphql("""
-          query($owner:String!,$repo:String!,$number:Int!,$cursor:String) {
-            repository(owner:$owner,name:$repo) {
-              pinnedDiscussions(first:100) {
-                nodes { discussion { number } }
-                pageInfo { hasNextPage }
-              }
-              discussion(number:$number) {
-                comments(first:100,after:$cursor) {
-                  nodes { body }
-                  pageInfo { hasNextPage endCursor }
-                }
-              }
-            }
-          }""", {"owner": owner, "repo": repo, "number": number, "cursor": cursor})
-        parent = data.get("repository") or {}
-        discussion = parent.get("discussion")
-        pinned = parent.get("pinnedDiscussions") or {}
-        if (not discussion or pinned.get("pageInfo", {}).get("hasNextPage") is not False
-                or not any(item["discussion"]["number"] == number for item in pinned.get("nodes", []))):
-            raise Abstain("Signup discussion must exist and be pinned")
-        comments = discussion["comments"]
-        for item in comments["nodes"]:
-            body = item["body"].strip()
-            if re.fullmatch(REPO_PATTERN, body):
-                names.add(repo_name(body).lower())
-        page = comments["pageInfo"]
-        if not page["hasNextPage"]:
-            return names
-        cursor = page["endCursor"]
-        if not cursor:
-            raise Abstain("Signup discussion pagination cursor is missing")
-    raise Abstain("Signup discussion exceeds 1000 top-level comments; refusing partial discovery")
+    _, _, record = default_branch_blob(api, host, REGISTRY_PATH)
+    value = blob_json(record, 256_000, "Moderator registry")
+    if (not isinstance(value, dict) or set(value) != {"repositories"}
+            or not isinstance(value["repositories"], list) or len(value["repositories"]) > 1000):
+        raise Abstain("Moderator registry requires at most 1000 repository records")
+    entries, identities = {}, set()
+    discussion = re.escape(f"https://github.com/{host}/discussions/{number}")
+    for entry in value["repositories"]:
+        if (not isinstance(entry, dict)
+                or set(entry) != {"repository", "repository_id", "status", "consent_url", "discussion_url"}):
+            raise Abstain("Registry entries require repository, repository_id, status, consent_url and discussion_url")
+        name = repo_name(entry["repository"])
+        if (type(entry["repository_id"]) is not int or entry["repository_id"] < 1
+                or entry["status"] not in ("pending", "approved")
+                or not isinstance(entry["consent_url"], str)
+                or not re.fullmatch(
+                    rf"https://github\.com/{re.escape(name)}/blob/[^?#]+/{re.escape(CONSENT_PATH)}",
+                    entry["consent_url"])
+                or not isinstance(entry["discussion_url"], str)
+                or not re.fullmatch(discussion + r"#discussioncomment-[1-9][0-9]*", entry["discussion_url"])):
+            raise Abstain("Invalid moderator registry identity, status or signup/consent link")
+        if name.lower() in entries or entry["repository_id"] in identities:
+            raise Abstain("Duplicate moderator registry repository identity")
+        entries[name.lower()] = entry
+        identities.add(entry["repository_id"])
+    return entries
+
+
+def approved(entry, config):
+    return (entry is not None and entry["status"] == "approved"
+            and entry["repository"] == config["repository"]
+            and entry["repository_id"] == config["repository_id"]
+            and unquote(entry["consent_url"]) == unquote(config["consent_url"]))
 
 
 class State:
@@ -230,6 +245,7 @@ class State:
                   "status": "reserved", "head_sha": sha(pr["head"]["sha"]),
                   "base_sha": sha(pr["base"]["sha"]),
                   "consent": {key: config[key] for key in ("repository", "delivery", "if_merged")}}
+        record["approval"] = config["approval"]
         self.value["attempts"][key] = record
         self.value["last_repository"] = config["repository"].lower()
         self.save()
@@ -260,8 +276,8 @@ def destinations(config, pr):
     return ["pr-comment", "issue"] if config["delivery"] == "both" else [config["delivery"]]
 
 
-def publish(api, config, pr, body, checkpoint, publications):
-    """Publish the deterministic report verbatim; recheck consent for each write."""
+def publish(api, config, pr, body, checkpoint, publications, approval):
+    """Publish verbatim only with current consent and moderator approval."""
     from .publish import comment_fits
     if not comment_fits(body):
         raise Abstain("Hosted report exceeds publication limits")
@@ -285,6 +301,8 @@ def publish(api, config, pr, body, checkpoint, publications):
             continue
         if target == "issue" and not latest_config["has_issues"]:
             raise Abstain("Issue delivery requested but repository issues are disabled")
+        if not approval(latest_config):
+            return "suppressed"
         # A durable in-flight marker makes uncertain API writes at-most-once.
         publications[target] = {"status": "sending"}
         checkpoint()
@@ -369,15 +387,27 @@ def poll(api, state, host, discussion, output, model, backend, max_attempts=5, r
                "diagnostics": []}
     if not state.available(clock()):
         return {**summary, "status": "quota-cutoff"}
-    names = nominations(api, host, discussion) | set(state.value["repositories"])
+    entries = registry(state.api, host, discussion)
+    summary["pending_repositories"] = sum(entry["status"] == "pending" for entry in entries.values())
+    names = [name for name, entry in entries.items() if entry["status"] == "approved"]
     registered = dict(state.value["repositories"])
     queues, configs, diagnostics = {}, {}, []
+
+    def approval(config):
+        return approved(registry(state.api, host, discussion).get(config["repository"].lower()), config)
+
     for name in sorted(names):
         try:
-            config = consent(api, name, state.value["repositories"].get(name))
+            entry = entries[name]
+            if state.value["repositories"].get(name, entry["repository_id"]) != entry["repository_id"]:
+                raise Abstain("Moderator registry conflicts with retained repository identity")
+            config = consent(api, name, entry["repository_id"])
             if config is None:
                 diagnostics.append({"repository": name, "status": "inactive", "reason": "No consent file"})
                 continue
+            if not approved(entry, config):
+                raise Abstain("Approval must link to consent on the repository's current default branch")
+            config["approval"] = entry
             state.value["repositories"][name] = config["repository_id"]
             configs[name] = config
             pulls = api.pages(f"repos/{name}/pulls?state=open&sort=created&direction=asc", max_pages=10)
@@ -400,10 +430,10 @@ def poll(api, state, host, discussion, output, model, backend, max_attempts=5, r
         config = configs[name]
         try:
             current = consent(api, name, config["repository_id"])
-            if not same_policy(config, current):
+            if not same_policy(config, current) or not approval(current):
                 queues[name].clear()
                 circle = deque(item for item in circle if item != name)
-                diagnostics.append({"repository": name, "status": "inactive", "reason": "Consent changed"})
+                diagnostics.append({"repository": name, "status": "inactive", "reason": "Consent or approval changed"})
                 continue
             latest = api.request(f"repos/{name}/pulls/{pr['number']}")
             if not eligible(latest, name):
@@ -423,9 +453,10 @@ def poll(api, state, host, discussion, output, model, backend, max_attempts=5, r
                     or ident["base_sha"] != latest["base"]["sha"] or ident["merged"]):
                 state.finish(key, "suppressed", diagnostic="PR snapshot changed during capture")
                 continue
-            # Consent can be removed while collecting sources; no inference may start afterward.
-            if not same_policy(config, consent(api, name, config["repository_id"])):
-                state.finish(key, "suppressed", diagnostic="Consent changed before inference")
+            # Source capture can outlast consent or moderator approval.
+            current = consent(api, name, config["repository_id"])
+            if not same_policy(config, current) or not approval(current):
+                state.finish(key, "suppressed", diagnostic="Consent or approval changed before inference")
                 continue
             body = runner(bundle, directory, model, backend)
             if body is None:
@@ -433,7 +464,7 @@ def poll(api, state, host, discussion, output, model, backend, max_attempts=5, r
                 continue
             record = state.value["attempts"][key]
             publications = record.setdefault("publications", {})
-            status = publish(api, config, latest, body, state.save, publications)
+            status = publish(api, config, latest, body, state.save, publications, approval)
             state.finish(key, status)
         except (Abstain, OSError, subprocess.SubprocessError) as exc:
             state.finish(key, "failed", diagnostic=str(exc)[:1200])

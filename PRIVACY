@@ -22,11 +22,14 @@ publishes PR comments in the consuming repository. These services have their own
 data-handling policies. Optional gh-aw OpenTelemetry export sends traces to an
 operator-configured endpoint; it is not enabled by an NFV-owned collector.
 
-The opt-in hosted service reads public signup discussion comments and consent
+Hosted-service moderators review public signup discussion comments and maintain
+a public registry of pending and approved repositories with signup and consent
+links. The service reads that registry and approved repositories' consent
 files, sends selected public PR source and intent through the same inference
 pipeline, and publishes reports as authorized PR comments and/or issues.
 The NFV host retains repository identities, admission estimates, snapshot
-identifiers, delivery policies and publication receipts in a Git branch.
+identifiers, approval records, delivery policies and publication receipts in a
+Git branch.
 Hosted workflow evidence artifacts are retained for 30 days. Removing consent
 stops future work once detected, but does not erase retained state, artifacts,
 provider records or already published reports.

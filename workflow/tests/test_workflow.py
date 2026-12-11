@@ -1234,6 +1234,7 @@ class TemplateTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", source)
         self.assertIn("--max-attempts 5", source)
         self.assertIn("include-hidden-files: true", source)
+        self.assertIn("Poll moderator-approved repositories", source)
 
     def test_budget_capture_supports_legacy_runtime_api(self):
         from dataclasses import asdict

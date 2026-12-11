@@ -23,9 +23,18 @@ ORGANIZATION = {"GITHUB_ACTIONS": "true", "NFV_HOSTED_BILLING": "organization",
                 "GITHUB_REPOSITORY": "nfv/service"}
 
 
+def registration(name="owner/project", repo_id=1, **overrides):
+    return {"repository": name, "repository_id": repo_id, "status": "approved",
+            "consent_url": f"https://github.com/{name}/blob/main/{hosted.CONSENT_PATH}",
+            "discussion_url": "https://github.com/nfv/service/discussions/42#discussioncomment-123",
+            **overrides}
+
+
 def configuration(name="owner/project", repo_id=1, **overrides):
     return {"repository": name, "repository_id": repo_id, "delivery": "pr-comment",
-            "if_merged": "issue", "has_issues": True, **overrides}
+            "if_merged": "issue", "has_issues": True,
+            "consent_url": registration(name, repo_id)["consent_url"],
+            "approval": registration(name, repo_id), **overrides}
 
 
 def pull(name="owner/project", number=1, **overrides):
@@ -67,6 +76,13 @@ class ConsentTests(unittest.TestCase):
         api.graphql.return_value = {"repository": {"object": None}}
         self.assertIsNone(hosted.consent(api, "owner/project"))
 
+    def test_default_branch_consent_links_escape_url_delimiters(self):
+        config = hosted.consent(self.api(default_branch="release#1"), "owner/project")
+        self.assertEqual(config["consent_url"],
+                         "https://github.com/owner/project/blob/release%231/.github/nfv-consent.json")
+        entry = registration(repo_id=7, consent_url=config["consent_url"])
+        self.assertTrue(hosted.approved(entry, config))
+
     def test_rejects_inherited_fork_consent_unknown_fields_and_invalid_policies(self):
         original = {"repository": "owner/project", "delivery": "pr-comment", "if_merged": "issue"}
         for update in ({"repository": "other/project"}, {"version": 1},
@@ -74,8 +90,11 @@ class ConsentTests(unittest.TestCase):
             with self.subTest(update=update), self.assertRaises(Abstain):
                 hosted.consent(self.api({**original, **update}), "owner/project")
         for meta in ({"private": True}, {"archived": True}, {"id": 8}):
+            api = self.api(**meta)
             with self.subTest(meta=meta), self.assertRaises(Abstain):
-                hosted.consent(self.api(**meta), "owner/project", 7)
+                hosted.consent(api, "owner/project", 7)
+            api.request.assert_called_once_with("repos/owner/project")
+            api.graphql.assert_not_called()
 
     def test_duplicate_fields_and_non_blobs_fail_closed(self):
         for record in ({"text": '{"repository":"a/b","repository":"owner/project"}', "byteSize": 60},
@@ -85,26 +104,58 @@ class ConsentTests(unittest.TestCase):
             with self.subTest(record=record), self.assertRaises(Abstain):
                 hosted.consent(api, "owner/project")
 
-    def test_signup_requires_pinned_discussion_and_pages_top_level_comments(self):
+class RegistryTests(unittest.TestCase):
+    def api(self, entries):
         api = Mock()
-        def page(bodies, more):
-            return {"repository": {
-                "pinnedDiscussions": {"nodes": [{"discussion": {"number": 42}}],
-                                      "pageInfo": {"hasNextPage": False}},
-                "discussion": {"comments": {"nodes": [{"body": body} for body in bodies],
-                    "pageInfo": {"hasNextPage": more, "endCursor": "next" if more else None}}}}}
-        api.graphql.side_effect = [
-            page(["Owner/Project", "run this command", "../project", "x/y\nz/w"], True),
-            page(["second/repo", "owner/project"], False)]
-        self.assertEqual(hosted.nominations(api, "nfv/service", 42),
-                         {"owner/project", "second/repo"})
-        self.assertEqual(api.graphql.call_args.args[1]["cursor"], "next")
-        api.graphql.side_effect = None
-        response = page([], False)
-        response["repository"]["pinnedDiscussions"]["nodes"] = []
-        api.graphql.return_value = response
-        with self.assertRaisesRegex(Abstain, "pinned"):
-            hosted.nominations(api, "nfv/service", 42)
+        api.request.side_effect = [
+            {"full_name": "nfv/service", "default_branch": "dev"}, {"sha": HEAD}]
+        text = json.dumps({"repositories": entries})
+        api.graphql.return_value = {"repository": {"object": {"text": text, "byteSize": len(text)}}}
+        return api
+
+    def test_reads_only_host_default_branch_registry_without_discussion_scanning(self):
+        entries = [registration(), registration("second/repo", 2, status="pending")]
+        api = self.api(entries)
+        self.assertEqual(hosted.registry(api, "nfv/service", 42),
+                         {entry["repository"]: entry for entry in entries})
+        self.assertEqual(api.request.call_args.args[0], "repos/nfv/service/commits/dev")
+        self.assertEqual(api.graphql.call_args.args[1]["expression"], HEAD + ":" + hosted.REGISTRY_PATH)
+        self.assertNotIn("discussion(", api.graphql.call_args.args[0])
+
+    def test_rejects_invalid_status_identity_links_and_duplicates(self):
+        cases = [
+            [registration(status="auto-approved")], [registration(repository_id=True)],
+            [registration(consent_url="https://attacker.invalid/consent")],
+            [registration(consent_url="https://github.com/other/project/blob/main/.github/nfv-consent.json")],
+            [registration(consent_url="https://github.com/owner/project/blob/main/.github/nfv-consent.json?x")],
+            [registration(discussion_url="https://github.com/nfv/service/discussions/43#discussioncomment-123")],
+            [registration(discussion_url="https://github.com/nfv/service/discussions/42")],
+            [registration(extra="field")],
+            [registration(), registration()],
+            [registration(), registration("second/repo")],
+        ]
+        for entries in cases:
+            with self.subTest(entries=entries), self.assertRaises(Abstain):
+                hosted.registry(self.api(entries), "nfv/service", 42)
+
+    def test_missing_oversized_and_corrupt_registry_fail_closed(self):
+        for record in (None, {}, {"text": "{}", "byteSize": 256001},
+                       {"text": '{"repositories":[],"repositories":[]}', "byteSize": 40},
+                       {"text": '{"repositories":{}}', "byteSize": 19}):
+            api = self.api([])
+            api.graphql.return_value = {"repository": {"object": record}}
+            with self.subTest(record=record), self.assertRaises(Abstain):
+                hosted.registry(api, "nfv/service", 42)
+
+    def test_approval_binds_status_numeric_identity_and_current_default_branch_link(self):
+        self.assertTrue(hosted.approved(registration(), configuration()))
+        encoded = registration(consent_url=registration()["consent_url"].replace("main", "release%2Fmain"))
+        config = configuration(consent_url=configuration()["consent_url"].replace("main", "release/main"))
+        self.assertTrue(hosted.approved(encoded, config))
+        for entry in (None, registration(status="pending"), registration(repo_id=2),
+                      registration(consent_url=registration()["consent_url"].replace("/main/", "/old/"))):
+            with self.subTest(entry=entry):
+                self.assertFalse(hosted.approved(entry, configuration()))
 
 
 class AccountingTests(unittest.TestCase):
@@ -178,7 +229,7 @@ class PublicationTests(unittest.TestCase):
         sent, checkpoint = {}, Mock()
         body = "Accepted deterministic report\n"
         with patch.object(hosted, "consent", return_value=policy):
-            status = hosted.publish(api, policy, pull(), body, checkpoint, sent)
+            status = hosted.publish(api, policy, pull(), body, checkpoint, sent, Mock(return_value=True))
         self.assertEqual(status, "published")
         self.assertEqual(list(sent), ["issue"])
         self.assertEqual(api.request.call_args.args, (
@@ -190,7 +241,7 @@ class PublicationTests(unittest.TestCase):
             api = Mock()
             api.request.return_value = pr
             with patch.object(hosted, "consent", return_value=current):
-                status = hosted.publish(api, configuration(), pr, "report", Mock(), {})
+                status = hosted.publish(api, configuration(), pr, "report", Mock(), {}, Mock(return_value=True))
             self.assertEqual(status, "suppressed")
             self.assertFalse(any(len(call.args) > 1 for call in api.request.call_args_list))
 
@@ -207,9 +258,10 @@ class PublicationTests(unittest.TestCase):
                 with patch.object(hosted, "consent", return_value=policy):
                     if not policy["has_issues"]:
                         with self.assertRaisesRegex(Abstain, "disabled"):
-                            hosted.publish(api, policy, pull(), "report", Mock(), {})
+                            hosted.publish(api, policy, pull(), "report", Mock(), {}, Mock(return_value=True))
                     else:
-                        self.assertEqual(hosted.publish(api, policy, pull(), "report", Mock(), {}),
+                        self.assertEqual(hosted.publish(api, policy, pull(), "report", Mock(), {},
+                                                        Mock(return_value=True)),
                                          "suppressed")
                 self.assertFalse(any(len(call.args) > 1 for call in api.request.call_args_list))
 
@@ -220,19 +272,45 @@ class PublicationTests(unittest.TestCase):
         with patch.object(hosted, "consent", return_value=configuration()):
             with self.assertRaisesRegex(Abstain, "unknown"):
                 hosted.publish(api, configuration(), pull(), "report",
-                               lambda: checkpoints.append(copy.deepcopy(sent)), sent)
+                               lambda: checkpoints.append(copy.deepcopy(sent)), sent, Mock(return_value=True))
         self.assertEqual(checkpoints, [{"pr-comment": {"status": "sending"}}])
         self.assertEqual(sent, checkpoints[0])
 
+    def test_pending_or_removed_approval_blocks_each_publication(self):
+        for decisions in ([False], [True, False]):
+            api = Mock()
+            api.request.side_effect = [
+                pull(), {"html_url": "https://github.com/owner/project/issues/1#issuecomment-1"}, pull()]
+            policy = configuration(delivery="both")
+            sent, checkpoint = {}, Mock()
+            approval = Mock(side_effect=decisions)
+            with patch.object(hosted, "consent", return_value=policy):
+                status = hosted.publish(api, policy, pull(), "report", checkpoint, sent, approval)
+            self.assertEqual(status, "suppressed")
+            writes = [item for item in api.request.call_args_list if len(item.args) > 1]
+            self.assertEqual(len(writes), len(decisions) - 1)
+            approval.assert_called_with(policy)
+
+    def test_publication_approval_uses_latest_consent_branch_link(self):
+        api = Mock()
+        api.request.return_value = pull()
+        current = configuration(consent_url=configuration()["consent_url"].replace("/main/", "/new/"))
+        with patch.object(hosted, "consent", return_value=current):
+            status = hosted.publish(api, configuration(), pull(), "report", Mock(), {},
+                                    lambda config: hosted.approved(registration(), config))
+        self.assertEqual(status, "suppressed")
+        self.assertFalse(any(len(item.args) > 1 for item in api.request.call_args_list))
+
 
 class PollTests(unittest.TestCase):
-    def run_poll(self, names, state, *, max_attempts=5, runner=None, consent=None):
+    def run_poll(self, names, state, *, max_attempts=5, runner=None, consent=None, registrations=None):
         api = Mock()
         api.pages.side_effect = lambda path, **kwargs: [
             pull(path.split("/pulls?")[0][6:], number) for number in range(1, 61)]
         api.request.side_effect = lambda path: pull(
             path.split("/pulls/")[0][6:], int(path.rsplit("/", 1)[1]))
         ids = {name: index for index, name in enumerate(sorted(names), 1)}
+        entries = {name: registration(name, ids[name]) for name in names}
         policy = consent or (lambda api, name, expected_id=None: configuration(name, ids[name]))
         snapshots = []
         def capture(url, api):
@@ -242,13 +320,72 @@ class PollTests(unittest.TestCase):
             self.assertIn(directory.name.replace("-", ":"), state.value["attempts"])
             self.assertGreater(state.save.call_count, 0)
             return "accepted report"
-        with patch.object(hosted, "nominations", return_value=set(names)), \
+        with patch.object(hosted, "registry", side_effect=registrations, return_value=entries), \
                 patch.object(hosted, "consent", side_effect=policy), \
                 patch.object(hosted, "collect_pull_request", side_effect=capture), \
                 patch.object(hosted, "publish", return_value="published"):
             summary = hosted.poll(api, state, "nfv/service", 42, Path("evidence"),
                                   "test-model", "dafny", max_attempts, runner or run, lambda: NOW)
         return summary, snapshots, api
+
+    def test_pending_and_previous_enrollments_do_not_authorize_target_scans(self):
+        state = ledger()
+        state.value["repositories"] = {"old/repo": 77}
+        entries = {"a/repo": registration("a/repo", status="pending")}
+        summary, snapshots, api = self.run_poll(
+            ["a/repo"], state, registrations=lambda *args: entries)
+        self.assertEqual(summary["pending_repositories"], 1)
+        self.assertEqual(summary["admitted"], 0)
+        api.pages.assert_not_called()
+        api.request.assert_not_called()
+        self.assertFalse(snapshots)
+        self.assertEqual(state.value["repositories"], {"old/repo": 77})
+
+    def test_moderator_approval_allows_pending_repository_on_next_poll(self):
+        state = ledger()
+        self.run_poll(["a/repo"], state, registrations=lambda *args: {
+            "a/repo": registration("a/repo", status="pending")})
+        summary, snapshots, _ = self.run_poll(["a/repo"], state, max_attempts=1)
+        self.assertEqual(summary["admitted"], 1)
+        self.assertEqual(len(snapshots), 1)
+        self.assertEqual(state.value["attempts"]["1:1"]["approval"], registration("a/repo"))
+
+    def test_missing_registry_cannot_fall_back_to_historical_enrollments(self):
+        state = ledger()
+        state.value["repositories"] = {"a/repo": 1}
+        runner = Mock()
+        with self.assertRaisesRegex(Abstain, "registry unavailable"):
+            self.run_poll(["a/repo"], state, runner=runner,
+                          registrations=Mock(side_effect=Abstain("registry unavailable")))
+        runner.assert_not_called()
+        state.save.assert_not_called()
+
+    def test_approval_revocation_before_admission_or_after_capture_blocks_inference(self):
+        for keep_reads, expected_admitted in ((1, 0), (2, 1)):
+            calls = 0
+            def entries(*args):
+                nonlocal calls
+                calls += 1
+                return {"a/repo": registration("a/repo")} if calls <= keep_reads else {}
+            state, runner = ledger(), Mock()
+            summary, _, _ = self.run_poll(["a/repo"], state, max_attempts=1,
+                                         registrations=entries, runner=runner)
+            self.assertEqual(summary["admitted"], expected_admitted)
+            runner.assert_not_called()
+            if expected_admitted:
+                self.assertEqual(state.value["attempts"]["1:1"]["status"], "suppressed")
+
+    def test_wrong_consent_branch_or_retained_identity_blocks_target_scanning(self):
+        for entry, retained in (
+                (registration("a/repo", consent_url="https://github.com/a/repo/blob/old/.github/nfv-consent.json"), {}),
+                (registration("a/repo"), {"a/repo": 2})):
+            state = ledger()
+            state.value["repositories"] = retained
+            summary, _, api = self.run_poll(["a/repo"], state,
+                                            registrations=lambda *args: {"a/repo": entry})
+            self.assertEqual(summary["admitted"], 0)
+            self.assertEqual(summary["diagnostics"][0]["status"], "blocked")
+            api.pages.assert_not_called()
 
     def test_round_robin_persists_cursor_between_invocations(self):
         state = ledger()

@@ -18,10 +18,11 @@ merely to test implementation changes.
 
 Operator activation:
 
-1. Create and pin an NFV signup discussion. Participants post only `owner/repo`
-   as a top-level comment and authorize delivery through the
-   [consent file](README.md#hosted-opt-in-review). Set the host repository variable
-   `NFV_HOSTED_DISCUSSION` to that discussion's number.
+1. Create and pin an NFV signup discussion. Participants post `owner/repo` and
+   a link to the [consent file](README.md#hosted-opt-in-review) on their current
+   default branch as a top-level comment. Set the host repository variable
+   `NFV_HOSTED_DISCUSSION` to that discussion's number. Moderators manually
+   record requests and approve repositories through the registry below.
 2. Configure the **NFV-owned** secret `NFV_HOSTED_GITHUB_TOKEN` for public-source
    inspection and target publication.
    A dedicated service account's classic PAT with `public_repo` can participate
@@ -51,11 +52,62 @@ Operator activation:
    separately for an immediate operator stop. Revoke a target's consent file
    to suppress its pending publications at their next consent check.
 
+### Moderator approval
+
+The public `.github/nfv-hosted-repositories.json` on the NFV host's current
+default branch is the authoritative enrollment list. It starts empty.
+Discussion comments, replies, reactions and historical ledger entries never
+authorize a review. The workflow does not enumerate discussion comments;
+discovery volume therefore cannot block already-approved repositories.
+
+Moderators inspect signup comments manually and add a `pending` record, then
+change it to `approved` only after checking the repository and its consent.
+For example:
+
+```json
+{
+  "repositories": [
+    {
+      "repository": "owner/project",
+      "repository_id": 123456789,
+      "status": "pending",
+      "consent_url": "https://github.com/owner/project/blob/main/.github/nfv-consent.json",
+      "discussion_url": "https://github.com/microsoft/neuro-formal-verification/discussions/42#discussioncomment-123"
+    }
+  ]
+}
+```
+
+Use the actual canonical repository name, numeric ID, current-default-branch
+consent link and signup-comment permalink in the configured discussion.
+Retrieve the ID with `gh api repos/owner/project --jq .id`; a link or commenter
+identity alone does not establish consent. Do not copy an upstream consent
+file's repository identity into a fork's approval. `main` above is illustrative:
+use the repository's actual default branch. The consent schema is unchanged.
+
+Merge registry updates through the NFV host's trusted default-branch review
+process. Protect this file through branch protections and trusted reviewers;
+approval authority belongs to host registry maintainers, not target-repository
+contributors or discussion participants. Its public `pending`/`approved`
+statuses are the signup queue; requests not yet entered remain unprocessed.
+Only approved entries trigger target API checks, PR capture or inference.
+Existing enrollments also need explicit registry approval.
+
+The service reads the registry from an immutable snapshot of the host's current
+default branch, not from a PR or the workflow's potentially older checkout.
+It rereads approval before admission, inference and each target write.
+Changing an entry to `pending` or removing it suppresses further work once
+observed, without erasing accounting or lifetime attempt deduplication.
+A running worker may finish computing; publication still requires current
+approval and consent. Revocation checks and writes cannot be atomic.
+Changing a target's default branch requires updating its approved consent link.
+Missing, invalid or inaccessible registry data stops work with diagnostics.
+
 The ledger uses compare-and-swap file updates before inference, with
 non-cancelling workflow concurrency. Every PR's numeric repository ID and
 number identify one lifetime attempt; reservation records retain snapshot SHAs,
-authorized delivery policy, timestamp, estimated AIC, status and publication
-receipts. Failed, timed-out, skipped and interrupted attempts retain their
+authorized delivery policy, moderator registry entry, timestamp, estimated AIC,
+status and publication receipts. Failed, timed-out, skipped and interrupted attempts retain their
 charge. An uncertain target write is marked before sending and is not retried
 automatically. Inspect these records and retained evidence manually rather
 than deleting reservations. State commits use `[skip ci]` so checkpoints do
@@ -83,9 +135,9 @@ subject to availability; hourly scheduling is best effort, not a throughput SLA.
 
 Evidence and diagnostics are uploaded for 30 days. Missing/corrupt state,
 CAS conflicts and capacity exhaustion stop admission rather than reset
-accounting. The prototype bounds discovery to 1000 top-level signup comments,
-1000 open PRs per repository, and the durable ledger to 12 MB; inspect and plan
-a lossless state migration before reaching capacity, never truncate dedup or
+accounting. The prototype bounds the moderator registry to 1000 entries and
+256 KB, open PRs to 1000 per repository, and the durable ledger to 12 MB.
+Inspect and plan a lossless state migration before reaching capacity; never truncate dedup or
 budget history. Public repositories only; publication is advisory and never
 creates a required check in the target repository.
 

@@ -83,7 +83,7 @@ jobs:
           echo "6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe  $RUNNER_TEMP/lean.tar.zst" | sha256sum --check
           tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP/nfv-verifier"
           echo "$RUNNER_TEMP/nfv-verifier/lean-4.19.0-linux/bin" >> "$GITHUB_PATH"
-      - name: Poll, reserve and review public PR snapshots
+      - name: Poll moderator-approved repositories and review public PR snapshots
         if: ${{ !inputs.initialize_state }}
         env:
           NFV_HOSTED_STATE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
