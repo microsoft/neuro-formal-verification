@@ -393,10 +393,38 @@ class LeaderboardTests(unittest.TestCase):
             before = {path.name: path.read_bytes() for path in output.iterdir()}
             self.assertEqual(benchmark.main(args), 0)
         self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, before)
-        self.assertEqual(set(before), {"index.html", "leaderboard.json", "benchmark.svg", ".nojekyll"})
+        self.assertEqual(set(before), {"index.html", "leaderboard.json", "benchmark.svg",
+                                       "dashboard.html", ".nojekyll"})
         data = json.loads(before["leaderboard.json"])
         self.assertEqual(len(data["leaderboard"]), 3)
         self.assertEqual((api.discussions, api.comments, api.mutations), original)
+
+    def test_readme_dashboard_link_follows_new_thread_without_rewriting_archives(self):
+        record = self.record()
+        old = {"body": f"<!-- nfv-benchmark-dashboard:{REPO} -->",
+               "url": f"https://github.com/{REPO}/discussions/76",
+               "author": {"login": "github-actions[bot]", "__typename": "Bot"}}
+        new = {**old, "body": f"<!-- nfv-benchmark-dashboard:{REPO}:compact -->",
+               "url": f"https://github.com/{REPO}/discussions/157"}
+        output = self.directory / "site"
+        for discussions, expected in (([], f"https://github.com/{REPO}/discussions"),
+                                      ([old], old["url"]), ([old, new], new["url"])):
+            with self.subTest(expected=expected), patch.object(
+                    benchmark, "archived_statistics", return_value=(discussions, {}, [record], set(), [])):
+                original = copy.deepcopy(discussions)
+                leaderboard.build_site(None, REPO, self.dataset, output)
+                redirect = (output / "dashboard.html").read_text()
+                self.assertIn(f'content="0;url={expected}"', redirect)
+                self.assertIn(f'href="{expected}"', redirect)
+                self.assertEqual(discussions, original)
+        previous = (output / "dashboard.html").read_bytes()
+        for url in ('https://evil.example/" onload="alert(1)', f"https://github.com/{REPO}/issues/157"):
+            new["url"] = url
+            with self.subTest(url=url), patch.object(
+                    benchmark, "archived_statistics", return_value=([old, new], {}, [record], set(), [])):
+                with self.assertRaisesRegex(Abstain, "Invalid benchmark dashboard URL"):
+                    leaderboard.build_site(None, REPO, self.dataset, output)
+                self.assertEqual((output / "dashboard.html").read_bytes(), previous)
 
     def test_invalid_or_empty_archives_do_not_replace_existing_site(self):
         output = self.directory / "site"
@@ -442,7 +470,7 @@ class LeaderboardTests(unittest.TestCase):
                     self.assertEqual('<tr data-backend="lean">' in html, merged)
                     self.assertIn('<tr data-backend="dafny">', html)
                     card = (output / "benchmark.svg").read_text(encoding="utf-8")
-                    self.assertIn(f"| {'lean' if merged else 'dafny'} |", card)
+                    self.assertIn("| dafny | gpt-5.6-sol |", card)
                     self.assertEqual(records, original)
 
     def test_invalid_or_inaccessible_hold_status_never_replaces_existing_site(self):

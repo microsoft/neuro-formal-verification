@@ -71,7 +71,7 @@ class PublicationAPI:
 
     def dashboard_body(self):
         dashboard = next(item for item in self.discussions
-                         if f"<!-- nfv-benchmark-dashboard:{REPO} -->" in item["body"].splitlines())
+                         if f"<!-- nfv-benchmark-dashboard:{REPO}:compact -->" in item["body"].splitlines())
         return self.comments[dashboard["id"]][-1]["body"]
 
     def graphql(self, query, variables):
@@ -1164,6 +1164,61 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn("| Model | Backend | NFV SHA |", api.dashboard_body())
         self.assertIn("| test-model | dafny |", api.dashboard_body())
 
+    def test_compact_nightly_post_keeps_warnings_visible_and_statistics_unchanged(self):
+        summary = benchmark.summarize(self.prepared, self.evidence, self.directory / "stats")
+        summary.update(infrastructure_failures=2, verifier_crashes=1,
+                       publication_run_created_at="2026-11-13T03:00:00+00:00")
+        summary["ai_credits"] = {"complete": False, "total": None, "inference": 1.25,
+                                 "threat_detection": None, "shards_observed": 1,
+                                 "shards_expected": 26, "recorded_subtotal": 1.25}
+        summary["run"]["model"] = '<script>alert("model")</script>'
+        original = copy.deepcopy(summary)
+        body = benchmark.statistics_body(summary)
+        visible, details = body.split("<details>", 1)
+        self.assertLess(len(visible), 1500)
+        self.assertLessEqual(len(visible.splitlines()), 20)
+        for warning in ("PARTIAL sweep", "infrastructure failures **2**",
+                        "Incomplete credit accounting", "Operational failures",
+                        "Isolated verifier crashes: 1", "model-conditional"):
+            self.assertIn(warning, visible)
+        self.assertIn("| Accuracy | Precision | Coverage | AIC |", visible)
+        self.assertIn("&lt;script&gt;", visible)
+        self.assertNotIn("<script>", body)
+        self.assertNotIn("Repository-context collection", body)
+        for detail in ("Ground-truth label", RELEASE, self.dataset_hash,
+                       "**Verdict counts:**", "**Recorded inference usage", "</details>"):
+            self.assertIn(detail, details)
+        comment = {"body": body, "author": {"login": "github-actions[bot]", "__typename": "Bot"}}
+        self.assertEqual(benchmark.saved_statistics(comment, REPO),
+                         {key: value for key, value in summary.items() if key != "rows"})
+        self.assertEqual(summary, original)
+
+    def test_compact_dashboard_starts_new_thread_and_preserves_previous_history(self):
+        summary = benchmark.summarize(self.prepared, self.evidence, self.directory / "stats")
+        api = PublicationAPI()
+        benchmark.publish(summary, api, REPO, "General")
+        old = api.discussions[1]
+        old["body"] = old["body"].replace(f"nfv-benchmark-dashboard:{REPO}:compact",
+                                         f"nfv-benchmark-dashboard:{REPO}")
+        old["title"] = "Original dashboard"
+        previous = copy.deepcopy((api.discussions, api.comments))
+        url = benchmark.publish(summary, api, REPO, "General")
+        self.assertEqual(len(api.discussions), 3)
+        self.assertEqual(api.discussions[:2], previous[0])
+        for discussion_id, comments in previous[1].items():
+            self.assertEqual(api.comments[discussion_id], comments)
+        self.assertNotEqual(url, old["url"])
+        self.assertIn(f"[Previous dashboard and history]({old['url']})", api.discussions[2]["body"])
+        visible, history = api.dashboard_body().split("<details>", 1)
+        self.assertNotIn("## Recent runs", visible)
+        self.assertNotIn("## Monthly archives", visible)
+        self.assertIn("## Recent runs", history)
+        self.assertIn("## Monthly archives", history)
+        self.assertIn("</details>", history)
+        original = copy.deepcopy((api.discussions, api.comments))
+        self.assertEqual(benchmark.publish(summary, api, REPO, "General"), url)
+        self.assertEqual((api.discussions, api.comments), original)
+
     def test_dashboard_precision_matches_archived_decisive_accuracy(self):
         summary = benchmark.summarize(self.prepared, self.evidence, self.directory / "stats")
         cases = [
@@ -1189,9 +1244,7 @@ class BenchmarkTests(unittest.TestCase):
                 api = PublicationAPI()
                 benchmark.publish(summary, api, REPO, "General")
                 body = api.comments["discussion-1"][0]["body"]
-                self.assertIn(
-                    "**Accuracy among decisive results:** "
-                    + ("N/A." if precision == "N/A" else f"{precision}."), body)
+                self.assertIn(f"| {accuracy} | {precision} |", body)
                 self.assertIn(f"| {accuracy} | {precision} |", api.dashboard_body())
 
     def test_card_renders_archived_metrics_safely_without_writes_or_inference(self):
@@ -1256,6 +1309,60 @@ class BenchmarkTests(unittest.TestCase):
         benchmark.benchmark_card(api, REPO, target)
         self.assertIn("new-success", target.read_text())
         self.assertIn("new-success", api.dashboard_body().split("## Recent runs")[0])
+
+    def test_dashboard_and_card_feature_latest_dafny_gpt56_without_hiding_lean(self):
+        summary = benchmark.summarize(self.prepared, self.evidence, self.directory / "stats")
+        summary.update(completed=True, evaluated=206, attempted=206, not_evaluated=0, errors=[],
+                       accuracy=150 / 206, answered_accuracy=150 / 160, coverage=160 / 206)
+
+        def record(run_id, day, backend="dafny", model="gpt-5.6-sol", **changes):
+            current = copy.deepcopy(summary)
+            current.update(publication_run_created_at=f"2026-11-{day:02}T00:00:00Z", **changes)
+            current["run"].update(run_id=str(run_id), sweep_id=f"{run_id}-1", model=model)
+            if backend == "lean":
+                current["run"].update(backend=backend,
+                                      evidence_protocol=benchmark.LEAN_EVIDENCE_PROTOCOL)
+            return current, f"https://github.com/{REPO}/discussions/1#discussioncomment-{run_id}"
+
+        dafny = record(123, 13)
+        lean = record(124, 14, "lean")
+        other_dafny = record(125, 15, model="gpt-6.2-sol")
+        partial = record(126, 16, completed=False)
+        pilot = record(127, 17)
+        pilot[0]["run"]["total"] = 5
+        older_better = record(128, 12, accuracy=0.99)
+        incomplete = record(129, 18, attempted=205)
+        failed = record(130, 19, errors=["Worker failed"])
+        other_lean = record(131, 20, "lean", "gpt-6.2-sol")
+        records = [other_lean, failed, incomplete, older_better, pilot, partial,
+                   other_dafny, lean, dafny]
+        original = copy.deepcopy(records)
+        target = self.directory / "benchmark.svg"
+        benchmark.write_card(records, target)
+        card = target.read_text()
+        self.assertIn("2026-11-13 UTC | dafny | gpt-5.6-sol |", card)
+        self.assertIn("Accuracy: 72.82%", card)
+        self.assertIn("Precision (decisive accuracy): 93.75%", card)
+        dashboard = benchmark.dashboard_body(REPO, records, {}, [])
+        latest, recent = dashboard.split("## Recent runs")
+        ordered = [dafny, other_dafny, lean, other_lean]
+        positions = [latest.index(url) for _, url in ordered]
+        self.assertEqual(positions, sorted(positions))
+        for excluded in (partial, pilot, older_better, incomplete, failed):
+            self.assertNotIn(excluded[1], latest)
+            self.assertIn(excluded[1], recent)
+        self.assertEqual(records, original)
+
+        newer = record(132, 21, accuracy=0.5)
+        benchmark.write_card([*records, newer], target)
+        self.assertIn("2026-11-21 UTC | dafny | gpt-5.6-sol |", target.read_text())
+        self.assertIn("Accuracy: 50.00%", target.read_text())
+        for available, expected in (([lean, other_dafny], "dafny | gpt-6.2-sol"),
+                                    ([other_lean, lean], "lean | gpt-5.6-sol"),
+                                    ([other_lean], "lean | gpt-6.2-sol")):
+            with self.subTest(expected=expected):
+                benchmark.write_card(available, target)
+                self.assertIn(f"| {expected} |", target.read_text())
 
     def test_card_handles_no_decisive_results_and_fails_closed_on_missing_or_invalid_archives(self):
         summary = benchmark.summarize(self.prepared, self.evidence, self.directory / "stats")
@@ -1322,7 +1429,7 @@ class BenchmarkTests(unittest.TestCase):
         api = PublicationAPI()
         benchmark.publish(summary, api, REPO, "General")
         archive, dashboard = api.discussions
-        self.assertEqual(dashboard["title"], "Nightly nfv-micro-bench evaluation dashboard")
+        self.assertEqual(dashboard["title"], "NFV benchmark dashboard")
         self.assertEqual(archive["title"], "Nightly nfv-micro-bench evaluation archive - November 2026")
         archive["title"] = "Custom monthly archive"
         dashboard["title"] = "Custom pinned dashboard"

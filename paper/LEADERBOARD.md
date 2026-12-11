@@ -8,6 +8,9 @@ compares results on the frozen **206 Python programs, docstrings and complete
 postconditions** in [nfv-micro-bench](README.md). It refreshes from persistent
 Actions-owned statistics whenever the nightly benchmark completes, including
 failed runs with archived partial statistics. Publication does not run inference.
+The README card links to the current compact dashboard Discussion. Nightly
+posts show status, metrics and warnings first; supporting details and dashboard
+history are collapsed. Previous threads and archived statistics remain intact.
 
 ## Results and ranking
 

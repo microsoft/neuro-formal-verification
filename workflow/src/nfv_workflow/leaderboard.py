@@ -423,7 +423,17 @@ def publication_records(api, repo, records, holds):
 def build_site(api, repo, dataset, output, *, holds=()):
     repo = repository(repo)
     dataset_hash = hashlib.sha256(Path(dataset).read_bytes()).hexdigest()
-    _, _, records, _, _ = bench.archived_statistics(api, repo)
+    discussions, _, records, _, _ = bench.archived_statistics(api, repo)
+    dashboard = (bench.marked_item(discussions, f"<!-- nfv-benchmark-dashboard:{repo}:compact -->")
+                 or bench.marked_item(discussions, f"<!-- nfv-benchmark-dashboard:{repo} -->"))
+    dashboard_url = dashboard["url"] if dashboard else f"https://github.com/{repo}/discussions"
+    if not re.fullmatch(rf"https://github\.com/{re.escape(repo)}/discussions(?:/[1-9]\d*)?", dashboard_url):
+        raise Abstain("Invalid benchmark dashboard URL")
+    dashboard_link = escape(dashboard_url, quote=True)
+    redirect = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+                f'<meta http-equiv="refresh" content="0;url={dashboard_link}">'
+                '<title>NFV benchmark dashboard</title></head>'
+                f'<body><a href="{dashboard_link}">Open the benchmark dashboard</a></body></html>\n')
     records = publication_records(api, repo, records, holds)
     data = leaderboard_data(records, repo, dataset_hash)
     if not data["leaderboard"]:
@@ -436,4 +446,5 @@ def build_site(api, repo, dataset, output, *, holds=()):
                      output / "benchmark.svg")
     (output / "index.html").write_text(html, encoding="utf-8", newline="\n")
     (output / "leaderboard.json").write_text(encoded, encoding="utf-8", newline="\n")
+    (output / "dashboard.html").write_text(redirect, encoding="utf-8", newline="\n")
     (output / ".nojekyll").write_text("", encoding="utf-8")
