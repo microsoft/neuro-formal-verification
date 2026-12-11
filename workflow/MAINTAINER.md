@@ -22,9 +22,10 @@ model; permission declarations alone do not prove policy or model access.
 Inference uses the job-scoped Actions token, without PAT fallback.
 
 The reviewed self-review runtime target is published stable
-[`v0.1.9`](https://github.com/microsoft/neuro-formal-verification/releases/tag/v0.1.9),
-resolved from its tag to `544e57b7dc356e111d341489085d90ba399aa82a`. It contains
-the reviewer failure containment and terminal diagnostics from PR 154. This is the reviewed
+[`v0.1.10`](https://github.com/microsoft/neuro-formal-verification/releases/tag/v0.1.10),
+resolved from its tag to `385dc03400aa8f5ad37f6b4d9ad5c03685432c5c`. It contains
+trusted publication recovery for completed reports skipped after PR closure
+from PR 158. This is the reviewed
 target, not a claim about the live repository variable: merging this document
 does not update `NFV_RELEASE_SHA`.
 
@@ -47,12 +48,12 @@ read back the current settings rather than resetting them:
 gh variable get NFV_MODEL --repo microsoft/neuro-formal-verification
 gh variable get NFV_BACKEND --repo microsoft/neuro-formal-verification
 gh variable list --repo microsoft/neuro-formal-verification
-gh variable set NFV_RELEASE_SHA --repo microsoft/neuro-formal-verification --body 544e57b7dc356e111d341489085d90ba399aa82a
+gh variable set NFV_RELEASE_SHA --repo microsoft/neuro-formal-verification --body 385dc03400aa8f5ad37f6b4d9ad5c03685432c5c
 gh variable get NFV_RELEASE_SHA --repo microsoft/neuro-formal-verification
 ```
 
 Require the runtime read-back to equal
-`544e57b7dc356e111d341489085d90ba399aa82a` before enabling:
+`385dc03400aa8f5ad37f6b4d9ad5c03685432c5c` before enabling:
 
 ```text
 gh workflow enable nfv-pr-review.lock.yml --repo microsoft/neuro-formal-verification
