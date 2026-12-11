@@ -92,7 +92,7 @@ class LeaderboardTests(unittest.TestCase):
         self.assertEqual(data["leaderboard"][0]["labels"],
                          {"verified": 100, "refuted": 80, "abstain": 26, "infrastructure_failure": 0})
 
-    def test_roofline_results_are_separate_and_link_original_run_and_statistics(self):
+    def test_roofline_data_stays_separate_and_links_original_run_and_statistics(self):
         baseline = self.record(model="claude-opus-5.5")
         roofline = self.record(124, "claude-opus-5.5", correct=95)
         roofline[0]["run"].update(
@@ -115,6 +115,38 @@ class LeaderboardTests(unittest.TestCase):
             leaderboard.build_site(None, REPO, self.dataset, self.directory / "baseline")
         self.assertEqual((self.directory / "with-roofline/benchmark.svg").read_bytes(),
                          (self.directory / "baseline/benchmark.svg").read_bytes())
+
+    def test_supplementary_table_combines_profiles_without_changing_official_ranking_or_data(self):
+        baseline = self.record()
+        opus = self.record(124, "claude-opus-5.5", day=14, correct=90)
+        gpt = self.record(125, day=15, correct=90)
+        for summary, _ in (opus, gpt):
+            summary["run"].update(backend="lean", evidence_protocol=benchmark.LEAN_EVIDENCE_PROTOCOL,
+                                  limits=dict(leaderboard.EXTENDED_REVIEW_BUDGETS))
+        roofline = self.record(126, "claude-opus-5.5", day=16, correct=95)
+        roofline[0]["run"].update(
+            backend="lean", evidence_protocol=benchmark.LEAN_EVIDENCE_PROTOCOL, profile="roofline",
+            limits=dict(leaderboard.ROOFLINE_REVIEW_BUDGETS),
+            inference=dict(leaderboard.ROOFLINE_INFERENCE))
+        data = self.data([baseline, opus, gpt, roofline])
+        original = copy.deepcopy(data)
+        html = leaderboard.render_site(data)
+        supplementary = html.split('<section id="extended-lean"', 1)[1].split("</section>", 1)[0]
+        self.assertEqual(supplementary.count("<table>"), 1)
+        self.assertEqual(supplementary.count("<h2>"), 1)
+        self.assertIn('<th scope="col">Budget profile</th>', supplementary)
+        self.assertEqual(supplementary.count("<td>Extended</td>"), 2)
+        self.assertEqual(supplementary.count("<td>Roofline</td>"), 1)
+        self.assertIn("not budget-matched", supplementary)
+        positions = [supplementary.index(url) for _, url in (roofline, gpt, opus)]
+        self.assertEqual(positions, sorted(positions))
+        for run_id in (124, 125, 126):
+            self.assertIn(f"https://github.com/{REPO}/actions/runs/{run_id}", supplementary)
+        self.assertEqual(data, original)
+        self.assertEqual(data["leaderboard"], self.data([baseline])["leaderboard"])
+        baseline_html = leaderboard.render_site(self.data([baseline]))
+        self.assertNotIn('id="extended-lean"', baseline_html)
+        self.assertNotIn('id="roofline-lean"', baseline_html)
 
     def test_roofline_rejects_partial_or_mismatched_budget_and_inference_records(self):
         original, url = self.record(model="claude-opus-5.5")
