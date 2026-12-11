@@ -90,6 +90,12 @@ ready transitions neither cancel nor repeat it. The saved snapshot is reviewed
 even after merge. Retries require an explicit rerun. Both sessions require
 `NFV_RELEASE_SHA`.
 
+Completed reports can still post after the PR closes or merges. If gh-aw
+definitively skips the original comment on closure, a trusted, report-only job
+publishes that exact saved report after successful threat detection. It checks
+the event snapshot, skipped submission and existing bot comments; it never
+reruns analysis, edits report text or retries an uncertain comment write.
+
 **Installation:** [Onboarding](ONBOARDING.md).
 Installation and upgrades default to the latest published stable NFV release,
 resolved once to an immutable commit SHA. Keep the workflow package and

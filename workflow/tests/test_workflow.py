@@ -1735,6 +1735,25 @@ class TemplateTests(unittest.TestCase):
                     self.assertRegex(outputs, r"(?m)^      issues: write(?: #.*)?$")
                     self.assertRegex(outputs, r"(?m)^      pull-requests: write(?: #.*)?$")
 
+    def test_closed_pr_recovery_requires_successful_detection_and_a_skipped_submission(self):
+        source, lock = self.source(), self.lock()
+        authored = source.split("\n  nfv_publish_closed:\n", 1)[1].split("\nnetwork:", 1)[0]
+        compiled = re.search(r"(?ms)^  nfv_publish_closed:\n(.*?)(?=^  \S|\Z)", lock)[1]
+        self.assertIn("needs: [agent, detection, safe_outputs]", authored)
+        for condition in ("needs.agent.result == 'success'", "needs.detection.result == 'success'",
+                          "needs.safe_outputs.result == 'success'",
+                          "needs.safe_outputs.outputs.process_safe_outputs_items_skipped == '1'"):
+            self.assertIn(condition, authored)
+            self.assertIn(condition, compiled)
+        self.assertIn("needs.detection.outputs.detection_success == 'true'", compiled)
+        self.assertIn("github-token: ${{ secrets.GITHUB_TOKEN }}", compiled)
+        self.assertIn("retries: 0", compiled)
+        for artifact in ("agent-output-fallback", "safe-outputs-items", "nfv-evidence"):
+            self.assertIn(f"name: {artifact}", compiled)
+        for forbidden in ("actions/checkout", "COPILOT_GITHUB_TOKEN", "GH_AW_GITHUB_TOKEN",
+                          "id-token:", "contents: write", "continue-on-error"):
+            self.assertNotIn(forbidden, compiled)
+
     def test_reusable_workers_fit_the_callers_permission_ceiling(self):
         callers = {
             "nfv-source-context": (self.source(), "repository_context"),
@@ -1883,6 +1902,110 @@ class TemplateTests(unittest.TestCase):
         marker = "Initialize empty workspace repository (no PR code is checked out)"
         self.assertLess(source.index(marker), source.index("Capture immutable PR changes as data"))
         self.assertLess(lock.index(marker), lock.index("Configure Git credentials"))
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is required for trusted publication tests")
+class ClosedPRPublicationTests(ScratchTest):
+    def setUp(self):
+        super().setUp()
+        self.ident = {"repository": "owner/project", "number": 7,
+                      "base_sha": "a" * 40, "head_sha": "b" * 40, "source_sha": "b" * 40}
+        self.body = marker(self.ident) + "\n\n# NFV: saved snapshot report\n\nInput: \u03bb \u2014 result \u2713\n"
+        self.message = {"type": "add_comment", "output_id": "output-1", "body": self.body}
+        self.execution = {"type": "add_comment", "output_id": "output-1", "messageIndex": 0,
+                          "status": "skipped", "staged": False}
+        self.status = {"analysis_completed": True, "publication": "submitted", "identity": self.ident}
+        self.report = {"completed": True, "identity": self.ident}
+        self.context = {"repo": {"owner": "owner", "repo": "project"}, "payload": {"pull_request": {
+            "number": 7, "head": {"sha": "b" * 40, "repo": {"full_name": "owner/project"}},
+            "base": {"sha": "a" * 40, "repo": {"full_name": "owner/project"}}}}}
+        for directory in ("agent", "safe", "evidence"):
+            (self.directory / directory).mkdir()
+        block = TemplateTests().source().split("\n  nfv_publish_closed:\n", 1)[1].split("\nnetwork:", 1)[0]
+        self.script = "\n".join(line[12:] for line in block.split("          script: |\n", 1)[1].splitlines())
+
+    def execute(self, *, live=None, comments=None, fail_write=False, messages=None):
+        for name, value in (("agent/safeoutputs.jsonl", [self.message] if messages is None else messages),
+                            ("safe/safe-output-executions.jsonl", [self.execution])):
+            (self.directory / name).write_text(
+                "\n".join(json.dumps(item) for item in value) + "\n", encoding="utf-8")
+        for name, value in (("review-status.json", self.status), ("report.json", self.report)):
+            cli.save(self.directory / "evidence" / name, value)
+        (self.directory / "evidence/comment.md").write_text(self.body, encoding="utf-8", newline="\n")
+        harness = r"""
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const posted = [], logs = [];
+const github = {
+  rest: {
+    pulls: {get: async () => ({data: input.live})},
+    issues: {
+      listComments: () => {},
+      createComment: async args => {
+        posted.push(args);
+        if (input.fail_write) throw new Error('Unconfirmed comment write');
+      }
+    }
+  },
+  paginate: async () => input.comments
+};
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+(async () => {
+  let error;
+  try {
+    await new AsyncFunction('github', 'context', 'core', 'require', input.script)(
+      github, input.context, {info: message => logs.push(message)}, require);
+  } catch (failure) { error = failure.message; }
+  process.stdout.write(JSON.stringify({posted, logs, error}));
+})();
+"""
+        result = subprocess.run(
+            ["node", "-e", harness], capture_output=True, encoding="utf-8", timeout=30,
+            input=json.dumps({"script": self.script, "context": self.context, "fail_write": fail_write,
+                              "live": live or {"state": "closed", "merged": True, "head": {"sha": "f" * 40}},
+                              "comments": comments or []}),
+            env={**os.environ, "NFV_PUBLICATION_ROOT": str(self.directory.resolve())})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_posts_the_saved_report_after_merge_or_closure_without_using_live_head(self):
+        for merged in (False, True):
+            with self.subTest(merged=merged):
+                result = self.execute(live={"state": "closed", "merged": merged, "head": {"sha": "f" * 40}})
+                self.assertNotIn("error", result)
+                self.assertEqual(result["posted"], [{"owner": "owner", "repo": "project",
+                                                      "issue_number": 7, "body": self.body}])
+
+    def test_rejects_unconfirmed_staged_mismatched_or_incomplete_evidence(self):
+        for field, update in (
+                ("execution", {"status": "success"}), ("execution", {"staged": True}),
+                ("execution", {"output_id": "another-output"}), ("execution", {"messageIndex": 1}),
+                ("status", {"analysis_completed": False}), ("status", {"publication": "unconfirmed"}),
+                ("report", {"completed": False}), ("report", {"identity": {**self.ident, "head_sha": "c" * 40}}),
+                ("message", {"body": "Altered report"}), ("message", {"item_number": 8}),
+                ("message", {"type": "noop"})):
+            with self.subTest(field=field, update=update):
+                original = copy.deepcopy(getattr(self, field))
+                getattr(self, field).update(update)
+                result = self.execute()
+                self.assertIn("error", result)
+                self.assertEqual(result["posted"], [])
+                setattr(self, field, original)
+        self.assertEqual(self.execute(messages=[self.message, self.message])["posted"], [])
+        self.assertEqual(self.execute(live={"state": "open"})["posted"], [])
+        self.context["payload"]["pull_request"]["head"]["repo"]["full_name"] = "fork/project"
+        self.assertEqual(self.execute()["posted"], [])
+
+    def test_reruns_deduplicate_only_trusted_snapshot_comments_and_never_retry_a_write(self):
+        prior = {"body": self.body + "\nWorkflow footer",
+                 "user": {"type": "Bot", "login": "github-actions[bot]"}}
+        result = self.execute(comments=[prior])
+        self.assertNotIn("error", result)
+        self.assertEqual(result["posted"], [])
+        prior["user"] = {"type": "User", "login": "someone"}
+        self.assertEqual(len(self.execute(comments=[prior])["posted"]), 1)
+        result = self.execute(fail_write=True)
+        self.assertEqual(result["error"], "Unconfirmed comment write")
+        self.assertEqual(len(result["posted"]), 1)
 
 
 class WorkspaceBootstrapTests(ScratchTest):
