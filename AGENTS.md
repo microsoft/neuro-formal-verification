@@ -254,6 +254,11 @@ with `gpt-5.6-sol` and 206 entries each.
   (also when nothing is refuted, listing the
   formalized properties and their four outcomes). `hide-older-comments`
   collapses earlier reports.
+  If gh-aw definitively skips this submission after PR closure, the trusted
+  `nfv_publish_closed` job can post the exact saved report after successful threat
+  detection. Require matching event identity, complete analysis, identical
+  submitted/report text and a matching unstaged skipped output ID. Deduplicate
+  trusted snapshot comments; never rerun inference or retry an uncertain write.
   Per-function extraction failures are explicit coverage gaps; continue the
   remaining selected functions without inventing properties. Unexpected errors
   retain their type and traceback. Terminal failures submit a bounded diagnostic
