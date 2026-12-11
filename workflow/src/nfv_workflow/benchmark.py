@@ -808,15 +808,26 @@ def completed_full_records(records):
             and record[0].get("attempted", record[0]["evaluated"]) == TOTAL and not record[0]["errors"]]
 
 
+def featured_records(records):
+    configurations = {}
+    for record in completed_full_records(records):
+        run = record[0]["run"]
+        configurations.setdefault((run_backend(run), run["model"]), record)
+    return sorted(configurations.values(), key=lambda record: (
+        BACKENDS.index(run_backend(record[0]["run"])),
+        record[0]["run"]["model"] != "gpt-5.6-sol"))
+
+
 def percentage(value):
     return "N/A" if value is None else f"{value:.2%}"
 
 
 def dashboard_body(repo, records, archives, legacy):
     records = selected_records(records)
-    complete = completed_full_records(records)
+    complete = featured_records(records)
     lines = [f"<!-- nfv-benchmark-dashboard:{repo} -->", f"# {DASHBOARD_TITLE}", "",
-             "Latest completed full **206-entry** run; pilots and interrupted sweeps never replace it. "
+             "Latest completed full **206-entry** run per backend/model, with Dafny first and "
+             "GPT-5.6 first within each backend; pilots and interrupted sweeps never replace them. "
              "Completed runs retain explicit infrastructure failures in the denominator.",
              "Precision means accuracy among decisive results, not incorrect-class precision.", ""]
 
@@ -840,8 +851,8 @@ def dashboard_body(repo, records, archives, legacy):
 
     header = ["| Date (UTC) / statistics | Status (entries) | Accuracy | Precision | Coverage | AIC | Model | Backend | NFV SHA | Evidence |",
               "|---|---|---:|---:|---:|---:|---|---|---|---|"]
-    lines += ["## Latest completed full run", ""]
-    lines += header + [row(complete[0])] if complete else ["No completed full run has been archived yet."]
+    lines += ["## Latest completed full runs", ""]
+    lines += header + [row(record) for record in complete] if complete else ["No completed full run has been archived yet."]
     lines += ["", "## Recent runs", "", *header]
     lines += [row(record) for record in records[:12]]
     lines += ["", "## Monthly archives", "",
@@ -903,7 +914,7 @@ def benchmark_card(api, repo, output):
 
 
 def write_card(records, output):
-    complete = completed_full_records(records)
+    complete = featured_records(records)
     if not complete:
         raise Abstain("No completed full benchmark run is archived; refusing to replace the card")
     summary, _ = complete[0]

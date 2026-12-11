@@ -1257,6 +1257,60 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn("new-success", target.read_text())
         self.assertIn("new-success", api.dashboard_body().split("## Recent runs")[0])
 
+    def test_dashboard_and_card_feature_latest_dafny_gpt56_without_hiding_lean(self):
+        summary = benchmark.summarize(self.prepared, self.evidence, self.directory / "stats")
+        summary.update(completed=True, evaluated=206, attempted=206, not_evaluated=0, errors=[],
+                       accuracy=150 / 206, answered_accuracy=150 / 160, coverage=160 / 206)
+
+        def record(run_id, day, backend="dafny", model="gpt-5.6-sol", **changes):
+            current = copy.deepcopy(summary)
+            current.update(publication_run_created_at=f"2026-11-{day:02}T00:00:00Z", **changes)
+            current["run"].update(run_id=str(run_id), sweep_id=f"{run_id}-1", model=model)
+            if backend == "lean":
+                current["run"].update(backend=backend,
+                                      evidence_protocol=benchmark.LEAN_EVIDENCE_PROTOCOL)
+            return current, f"https://github.com/{REPO}/discussions/1#discussioncomment-{run_id}"
+
+        dafny = record(123, 13)
+        lean = record(124, 14, "lean")
+        other_dafny = record(125, 15, model="gpt-6.2-sol")
+        partial = record(126, 16, completed=False)
+        pilot = record(127, 17)
+        pilot[0]["run"]["total"] = 5
+        older_better = record(128, 12, accuracy=0.99)
+        incomplete = record(129, 18, attempted=205)
+        failed = record(130, 19, errors=["Worker failed"])
+        other_lean = record(131, 20, "lean", "gpt-6.2-sol")
+        records = [other_lean, failed, incomplete, older_better, pilot, partial,
+                   other_dafny, lean, dafny]
+        original = copy.deepcopy(records)
+        target = self.directory / "benchmark.svg"
+        benchmark.write_card(records, target)
+        card = target.read_text()
+        self.assertIn("2026-11-13 UTC | dafny | gpt-5.6-sol |", card)
+        self.assertIn("Accuracy: 72.82%", card)
+        self.assertIn("Precision (decisive accuracy): 93.75%", card)
+        dashboard = benchmark.dashboard_body(REPO, records, {}, [])
+        latest, recent = dashboard.split("## Recent runs")
+        ordered = [dafny, other_dafny, lean, other_lean]
+        positions = [latest.index(url) for _, url in ordered]
+        self.assertEqual(positions, sorted(positions))
+        for excluded in (partial, pilot, older_better, incomplete, failed):
+            self.assertNotIn(excluded[1], latest)
+            self.assertIn(excluded[1], recent)
+        self.assertEqual(records, original)
+
+        newer = record(132, 21, accuracy=0.5)
+        benchmark.write_card([*records, newer], target)
+        self.assertIn("2026-11-21 UTC | dafny | gpt-5.6-sol |", target.read_text())
+        self.assertIn("Accuracy: 50.00%", target.read_text())
+        for available, expected in (([lean, other_dafny], "dafny | gpt-6.2-sol"),
+                                    ([other_lean, lean], "lean | gpt-5.6-sol"),
+                                    ([other_lean], "lean | gpt-6.2-sol")):
+            with self.subTest(expected=expected):
+                benchmark.write_card(available, target)
+                self.assertIn(f"| {expected} |", target.read_text())
+
     def test_card_handles_no_decisive_results_and_fails_closed_on_missing_or_invalid_archives(self):
         summary = benchmark.summarize(self.prepared, self.evidence, self.directory / "stats")
         api = PublicationAPI()

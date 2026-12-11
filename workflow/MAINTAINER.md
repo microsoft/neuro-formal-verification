@@ -831,10 +831,11 @@ correspondence or authorship.
 
 The **Nightly nfv-micro-bench evaluation dashboard** Discussion receives generated
 dashboard snapshots as new comments. Read its **newest snapshot comment**, not
-the original post, for the latest completed full run and recent runs, with metrics,
-AIC, model, UTC date, exact NFV commit and evidence links.
+the original post, for the latest completed full run per backend/model and recent
+runs, with metrics, AIC, model, UTC date, exact NFV commit and evidence links.
 Pin the Discussion manually through GitHub's Discussion menu.
 
+The dashboard lists Dafny before Lean and GPT-5.6 first within each backend.
 Dashboard and site tables expose the backend separately from the inference model;
 legacy records without a backend field are Dafny. An Actions publisher can append
 a refreshed snapshot from existing archives with
@@ -872,8 +873,10 @@ reruns that shard; there is no automatic best-of search.
 The root README links a deterministic SVG to the dashboard and the
 [leaderboard](https://microsoft.github.io/neuro-formal-verification/). The separate
 `nfv-benchmark-pages.yml` workflow reads the same validated, Actions-owned monthly
-archives. The README card uses the dashboard's latest completed full 206-entry
-run selection; the leaderboard selects best historical completed full results.
+archives. The README card uses the first result in the dashboard's latest
+completed full 206-entry runs: Dafny/GPT-5.6 when available, otherwise another Dafny result,
+then Lean (GPT-5.6 first, otherwise the most recent configuration).
+The leaderboard selects best historical completed full results.
 It publishes `index.html`, `leaderboard.json` and the existing `benchmark.svg`
 in one Pages artifact. Each tool/backend/model's highest-F1 completed full run
 or successful attempt enters the ranking, with coverage then recency breaking ties.

@@ -442,7 +442,7 @@ class LeaderboardTests(unittest.TestCase):
                     self.assertEqual('<tr data-backend="lean">' in html, merged)
                     self.assertIn('<tr data-backend="dafny">', html)
                     card = (output / "benchmark.svg").read_text(encoding="utf-8")
-                    self.assertIn(f"| {'lean' if merged else 'dafny'} |", card)
+                    self.assertIn("| dafny | gpt-5.6-sol |", card)
                     self.assertEqual(records, original)
 
     def test_invalid_or_inaccessible_hold_status_never_replaces_existing_site(self):
