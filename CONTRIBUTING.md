@@ -38,6 +38,7 @@ contributor-policy workflow tests). From the repository root:
 python -m pip install -e ".[inference]" -e workflow
 python -m unittest discover -s tests
 python -m unittest discover -s workflow/tests
+python -m unittest discover -s evaluation/tests -t .
 ```
 
 Tests that require Dafny skip when it is unavailable. Follow the component setup

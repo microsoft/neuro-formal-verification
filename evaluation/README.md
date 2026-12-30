@@ -1,0 +1,168 @@
+<!-- Copyright (c) Microsoft Corporation.
+Licensed under the MIT License. -->
+
+# Real-PR evaluation of the NFV reviewer
+
+A small, curated benchmark of **real-world changes** (not self-contained toy
+programs) for measuring what the NFV PR reviewer finds, with two kinds of
+scores reported side by side:
+
+- **Mechanical metrics** from NFV evidence, recorded ground truth and
+  reproduction of counterexamples on the real code.
+- **LLM-as-a-judge** verdicts, reported in separate columns and calibrated
+  against human labels. They never change the mechanical metrics.
+
+NFV refutations are conditional MODEL refutations; only reproduction on the
+real code confirms a bug, and failure to refute is not evidence of correctness.
+
+All experiment data (cases, NFV runs, judge output, scores, the target
+repository clone) lives in an **experiment directory outside this
+repository**. This package holds only the tooling.
+
+## Experiment directory
+
+```
+<data>/
+  z3/                        local clone of the target repository (data only, never built or run)
+  candidates/candidates.json mined facts about candidate changes
+  cases/<id>/case.json       one change and its ground truth (schema below)
+  cases/<id>/intent.md       intent available at head time; the only text NFV receives
+  cases/<id>/reproduction.json  human-filled reproduction results (optional)
+  runs/<id>/<run-id>/        NFV local review runs (`nfv-workflow local --runs-dir`)
+  run-plan.sh                generated NFV commands, reviewed and run by hand
+  judge/judgments.jsonl      LLM-judge rows (append-only; latest row per item counts)
+  judge/human-labels.jsonl   blind human labels for a sample of judged items
+  scores/scores.{json,md}    combined report
+```
+
+## Case schema (`case.json`)
+
+| Field | Meaning |
+|---|---|
+| `id` | Lowercase identifier, equal to the directory name |
+| `repository`, `pr` | `owner/name`; PR number or `null` |
+| `base_sha`, `head_sha` | Full SHAs. `base_sha` is the merge base, so `base..head` is exactly the change |
+| `label` | `buggy` or `clean` |
+| `source` | `fixed-later`, `reverted`, `review-round`, `rejected` (buggy) or `clean` |
+| `review_status` | `needs-human-review` (draft), `confirmed`, or `excluded` (ignored) |
+| `intent_file` | Intent file name in the case directory (at most 12,000 characters) |
+| `defect` | Buggy only: `path`, `function`, optional head-side `lines` `[first, last]`, one-sentence violated `property`, `evidence` list of `{kind, ref}`. Required to be complete once `confirmed` |
+| `provenance`, `notes` | Free-form facts; drafts also record `defect.location_candidates` |
+
+Labels and defects are never given to NFV or used in its prompts.
+
+## Collecting cases
+
+The miner gathers facts; people decide labels.
+
+1. **Mine candidates** (read-only GitHub API plus the local clone):
+   ```bash
+   python -m evaluation.real_prs mine --data <data> --repo Z3Prover/z3 \
+     --clone <data>/z3 --since 2026-01-01
+   ```
+   It flags merged PRs that a later PR or commit **reverts** or **fixes**
+   (`revert`, `regression`/`broke`/`introduced by`, `fix … in #N`,
+   `follow-up to #N`), PRs with a **changes-requested** review, unmerged
+   (**rejected**) PRs, and otherwise **clean candidates** (oldest first, with
+   later fix-like commits touching the same files listed as a fact). Bots are
+   skipped. Each candidate records whether it modifies existing core C/C++
+   source (`src/`, excluding bindings, tests and the shell) within size limits.
+2. **Draft a case** from a chosen candidate:
+   ```bash
+   python -m evaluation.real_prs draft --data <data> --repo Z3Prover/z3 --clone <data>/z3 \
+     --number 12345 --id z3-12345 --source fixed-later --fix-ref '#12400'
+   ```
+   Drafts use the merge base, the PR title/body as intent and, for buggy
+   sources, defect-location candidates where the change and its fix (or the
+   post-review commits) touch the same functions. `review-round` drafts use the
+   commit reviewed with *changes requested* as head.
+3. **Confirm by hand**: check the evidence, write the one-sentence violated
+   property, fix the location, remove leaked hindsight from `intent.md`, set
+   `review_status` to `confirmed` (or `excluded`), then run
+   `python -m evaluation.real_prs validate --data <data>`.
+
+Selection guidance: prefer changes to existing functions with cross-file
+callers/callees; avoid docs/CI/bindings/formatting-only, huge refactors and
+pure additions; prefer changes after the reviewer model's training cutoff;
+check that no NFV report already exists on the PR.
+
+## Running NFV
+
+```bash
+python -m evaluation.real_prs plan --data <data> --clone <data>/z3 \
+  --model <reviewer-model> --backend dafny
+```
+
+writes `run-plan.sh`, which is **never executed by the tool**: every `start`
+is a billable NFV run. Review it, then run it with `nfv-workflow` installed and
+Dafny 4.11.0 / Z3 4.12.1 available (or `--runtime docker --image ...`). Each
+case uses `--runs-dir <data>/runs/<id>`, base/head commits and its `intent.md`.
+
+## Reproducing counterexamples
+
+For each refuted property, try to turn the counterexample inputs into a
+concrete test on the head commit (for example an `.smt2` query or a small
+driver), in a sandbox. Record the result in `cases/<id>/reproduction.json`:
+
+```json
+{"run_id": "<run-id>", "properties": {"<property-id>": {"status": "confirmed", "test": "...", "notes": "..."}}}
+```
+
+Statuses: `confirmed` (fails on head as predicted; ideally passes on the fix),
+`not-reproduced` (does not occur on the real code), `unconfirmed` (could not be
+turned into a test). The file is bound to one run ID; scoring rejects stale files.
+
+## Scoring
+
+```bash
+python -m evaluation.real_prs score --data <data>
+```
+
+Scores the latest completed run of each non-excluded case:
+
+| Metric | Definition |
+|---|---|
+| Confirmed precision | confirmed / (confirmed + not reproduced); unconfirmed and unadjudicated are reported separately |
+| Recall at recorded defect | buggy cases with a refutation at the defect (same path, and same function name or overlapping lines) / all buggy cases (not-run cases count as misses) |
+| Confirmed recall | as above, requiring the refutation to be confirmed |
+| Clean false alarms | not-reproduced refutations on clean cases; confirmed ones are reported as new bugs |
+| Defect function inspected | buggy runs whose extraction selected the defect function |
+| Outcomes, coverage gaps, infrastructure failures, usage | from NFV evidence; usage sums `*transcript*.json` rows, so steps without transcripts (such as extraction) are not included |
+
+## LLM judge
+
+```bash
+python -m evaluation.real_prs judge-smoke --data <data> --model <judge-model>   # one synthetic item
+python -m evaluation.real_prs judge --data <data> --model <judge-model> --clone <data>/z3
+```
+
+Each refuted property gets a `refutation` item: `same-defect`,
+`different-real` or `unrelated`, plus counterexample plausibility 1-5. Every
+property gets a `property` item: `meaningful`, `trivial` or `off-intent`.
+Verdicts must be strict JSON with a cited reason; an invalid answer is retried
+once and otherwise recorded as an error, to be retried by a later run. The
+judge sees the intent, location, quote, head source excerpt, formal clauses,
+assumptions, raw counterexample inputs and the recorded defect. **NFV's own
+failure narrative (`explanation`, `presentation`) is withheld.** The judge
+model must differ from the reviewer model unless `--allow-same-model` is given.
+Rows record the model, rubric version and prompt hash.
+
+Calibrate against people:
+
+```bash
+python -m evaluation.real_prs human-sample --data <data> --fraction 0.3
+# label judge/human-labels.todo.jsonl blind to the judge; save as judge/human-labels.jsonl
+python -m evaluation.real_prs agreement --data <data>
+```
+
+reports per-field agreement and Cohen's kappa. Report judge metrics only with
+that agreement.
+
+## Tests
+
+```bash
+python -m unittest discover -s evaluation/tests -t .
+```
+
+The tests are offline; they use synthetic run directories and a fake chat
+client, and never call GitHub or a model.

@@ -18,6 +18,7 @@ benchmark runs spend credits and require explicit authorization.
 | `paper/data/nl2post_safe.json` | Main dataset; `paper/results/*.jsonl` are the retained paper runs, indexed by `paper/manifest.json` and `paper/provenance/` |
 | `tests/` | Core and artifact tests |
 | `workflow/` | `nfv-workflow` package: PR collection, Dafny/Lean review pipeline, publication |
+| `evaluation/` | Real-PR evaluation of the reviewer: case schema, miner, run plans, mechanical scoring and LLM judge; experiment data stays outside the repository |
 | `workflow/aw.yml` | gh-aw package manifest that installs the PR reviewer |
 | `.github/workflows/nfv-pr-review.md` | The NFV PR reviewer agentic workflow (source) and its `.lock.yml` |
 | `.github/skills/nfv-pr-review/SKILL.md` | Agent skill to bootstrap, test and troubleshoot the PR reviewer in a repository |
@@ -29,6 +30,7 @@ benchmark runs spend credits and require explicit authorization.
 python -m pip install -e ".[inference]" -e "./workflow[local]"
 python -m unittest discover -s tests
 python -m unittest discover -s workflow/tests        # ~3 min; -p test_workflow.py for a fast subset
+python -m unittest discover -s evaluation/tests -t . # offline real-PR evaluation tooling
 python -m paper.smoke --timeout 60                  # replays saved verdicts, no inference
 python -m nfv.metrics <results.jsonl>               # scores a run
 ```
