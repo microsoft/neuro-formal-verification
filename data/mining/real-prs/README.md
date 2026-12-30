@@ -14,6 +14,24 @@ consumes. The miner collects facts; a person confirms each label.
 
 Keep the workspace `WS`, `CLONE` and the dataset `DS` outside the repository. No step uses a model.
 
+## One command
+
+```bash
+data/mining/real-prs/mine.sh --repo owner/name --number 20 [--intent-from-fix] [--workspace WS]
+```
+
+This clones the repository, mines candidates and drafts `N` cases, half buggy
+and half clean, newest first. It then exports `WS/dataset` and validates it.
+
+- **`--intent-from-fix`** also exports `WS/dataset-fix-intent`. That dataset is
+  identical except that each buggy case's intent is its fix's description (the
+  fix PR's title and body, or the fix commit's message).
+- **`WS`** defaults to `$NFV_WORK/mining/<name>` (`NFV_WORK` defaults to `~/nfv-work`).
+- **Rerunning** reuses the clone, the candidates and the drafted cases.
+- **Labels are inferred.** Review them in `WS/cases`, then rerun with `--force` to re-export.
+
+See `--help` for all options.
+
 ## Steps
 
 Set `M="python data/mining/real-prs/mine.py"` and run from the repository root.

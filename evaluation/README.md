@@ -20,6 +20,36 @@ Keep both directories outside the repository.
   on `PATH` or set in `NFV_DAFNY_PATH` / `NFV_Z3_PATH` (or use `--runtime docker --image <image>`).
   Unset `COPILOT_CLI_PATH` when launching from inside a Copilot CLI session.
 
+## One command
+
+```bash
+evaluation/evaluate.sh --dataset DS [--port 8765] [--host 0.0.0.0] [--workspace OUT]
+```
+
+This runs the whole evaluation:
+
+1. Validates the dataset.
+2. Starts the dashboard.
+3. Starts NFV on each case that has no run yet.
+4. Judges each run as soon as it completes.
+5. Retries a failed run once.
+6. Scores the results.
+
+Steps 3 and 4 are billable; the script asks before each unless you pass `--yes`.
+`--dry-run` only validates and plans, and spends nothing.
+
+Rerunning the script resumes where it stopped and never restarts a case that
+already has a run.
+
+Defaults:
+
+- `OUT` is `$NFV_WORK/evaluations/<dataset name>` (`NFV_WORK` defaults to `~/nfv-work`).
+- The models are `gpt-5.6-sol` (reviewer) and `claude-opus-5.6` (judge).
+- `DS` may also be a `.tar.gz` file or a URL to one.
+
+`--env-file` sources verifier paths. See `--help` for every option, and the
+step-by-step commands below.
+
 ## Dataset format
 
 ```

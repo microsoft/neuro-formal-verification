@@ -105,6 +105,32 @@ class ExportTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(repo), "gc", "-q", "--prune=now"], check=True)
         git(repo, "cat-file", "-e", f"{self.fix}^{{commit}}")
 
+    def test_intent_from_fix_replaces_only_buggy_intents(self):
+        calls = []
+
+        def describe(repository, ref, repo):
+            calls.append(ref)
+            return f"Fix description for {ref}"
+
+        self.export(intent_from_fix=True, fix_description=describe)
+        ds = dataset.load_dataset(self.out)
+        self.assertEqual(ds.intent(ds.case("b1")), f"Fix description for {self.fix}")
+        self.assertEqual(ds.intent(ds.case("c1")), "Clean intent")
+        self.assertEqual(calls, [self.fix])
+        manifest = json.loads((self.out / "dataset.json").read_text())
+        self.assertEqual(manifest["intent_variant"]["cases"]["b1"]["ref"], self.fix)
+        original = json.loads((self.workspace / "cases" / "b1" / "case.json").read_text())
+        exported = ds.case("b1")
+        exported["defect"]["evidence"] = [{k: v for k, v in e.items() if k != "diff"}
+                                          for e in exported["defect"]["evidence"]]
+        self.assertEqual(exported, original)
+        self.assertEqual((self.workspace / "cases" / "b1" / "intent.md").read_text(), "Fix intent")
+
+    def test_commit_fix_description_is_its_message(self):
+        repo = self.export() / "repos" / "z3"
+        text = pr_export.fix_description("Z3Prover/z3", self.fix, repo)
+        self.assertEqual(text, "Fix f again")
+
     def test_case_ids_select_cases(self):
         self.export(case_ids={"c1"})
         self.assertEqual([c["id"] for _, c in dataset.load_dataset(self.out).cases()], ["c1"])

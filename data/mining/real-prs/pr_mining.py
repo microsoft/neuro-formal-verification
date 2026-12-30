@@ -212,6 +212,45 @@ def clean_pool(candidates, *, before=None, order="oldest") -> list[dict]:
     return sorted(pool, key=lambda c: c["merged_at"], reverse=order == "newest")
 
 
+def select_cases(candidates, number, *, prefix, existing=()) -> list[dict]:
+    """Pick up to `number` cases to draft: ceil(n/2) buggy and floor(n/2) clean, newest first.
+
+    Buggy: eligible merged PRs later reverted (preferred source) or fixed, with
+    that evidence as the fix ref. Clean: eligible clean candidates without later
+    fix-like commits on their files. Case ids are `<prefix>-<number>`; ids in
+    `existing` (already drafted) count towards the targets and are not returned.
+    This is a starting point; labels still need human confirmation.
+    """
+    def eligible(c):
+        return bool((c.get("files") or {}).get("eligible")) and bool(c.get("merged_at"))
+
+    def newest(pool):
+        return sorted(pool, key=lambda c: c["merged_at"], reverse=True)
+
+    buggy = newest(c for c in candidates if eligible(c) and {"fixed-later", "reverted"} & set(c["kinds"]))
+    clean = newest(c for c in candidates if eligible(c) and c["kinds"] == ["clean-candidate"]
+                   and not c.get("later_fix_commits"))
+    existing = set(existing)
+    targets = {"buggy": (number + 1) // 2, "clean": number // 2}
+    chosen = []
+    for label, pool in (("buggy", buggy), ("clean", clean)):
+        ids = [f"{prefix}-{c['number']}" for c in pool]
+        left = targets[label] - sum(case_id in existing for case_id in ids)
+        for case_id, c in zip(ids, pool):
+            if left <= 0:
+                break
+            if case_id in existing:
+                continue
+            if label == "buggy":
+                source = "reverted" if "reverted" in c["kinds"] else "fixed-later"
+                fix_ref = next(e["ref"] for e in c["evidence"] if e["kind"] == source)
+            else:
+                source, fix_ref = "clean", None
+            chosen.append({"number": c["number"], "id": case_id, "source": source, "fix_ref": fix_ref})
+            left -= 1
+    return chosen
+
+
 def fix_evidence(source, ref) -> dict:
     """Evidence entry for the later change that reverted or fixed the reviewed change."""
     return {"kind": "reverted-by" if source == "reverted" else "fixed-by", "ref": ref}

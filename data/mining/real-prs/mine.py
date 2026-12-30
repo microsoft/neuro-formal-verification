@@ -8,7 +8,10 @@ Run from the repository root:
 
     python data/mining/real-prs/mine.py mine   --workspace W --repo owner/name --clone C --since 2026-01-01
     python data/mining/real-prs/mine.py draft  --workspace W --repo owner/name --clone C --number N --id ID --source S
+    python data/mining/real-prs/mine.py select --workspace W --number 20
     python data/mining/real-prs/mine.py export --workspace W --clone owner/name=C --out DATASET --name NAME
+
+`mine.sh` runs the whole process.
 
 The workspace (candidates, drafted cases whose `label_status` a human edits)
 and the clone stay outside the repository. `mine` and `draft` use the
@@ -47,6 +50,16 @@ def cmd_mine(args):
             for k in c["kinds"]:
                 kinds[k] = kinds.get(k, 0) + 1
     print(f"wrote {out}; eligible candidates by kind: {kinds}")
+
+
+def cmd_select(args):
+    """Print cases to draft as TSV: PR number, case id, source, fix ref (or -)."""
+    mined = json.loads((_workspace(args) / "candidates" / "candidates.json").read_text(encoding="utf-8"))
+    root = _workspace(args) / "cases"
+    existing = {p.name for p in root.iterdir() if p.is_dir()} if root.is_dir() else set()
+    prefix = args.prefix or mined["repository"].split("/")[1].lower()
+    for case in miner.select_cases(mined["candidates"], args.number, prefix=prefix, existing=existing):
+        print(f"{case['number']}\t{case['id']}\t{case['source']}\t{case['fix_ref'] or '-'}")
 
 
 def _review_round_head(repo, number):
@@ -103,7 +116,7 @@ def cmd_export(args):
             raise SystemExit(f"--clone must be owner/name=PATH, got {item!r}")
         clones[repository] = Path(path).expanduser().resolve()
     out = pr_export.export_dataset(_workspace(args), clones, Path(args.out).expanduser(), name=args.name,
-                                   description=args.description,
+                                   description=args.description, intent_from_fix=args.intent_from_fix,
                                    case_ids=set(args.cases) if args.cases else None)
     print(f"wrote dataset {out}; check it with: python -m evaluation.real_prs validate --dataset {out}")
 
@@ -127,6 +140,9 @@ def main(argv=None):
     p.add_argument("--max-clean", type=int, default=40)
     p.add_argument("--clean-before", help="Only clean candidates merged before this ISO date")
     p.add_argument("--clean-order", choices=("oldest", "newest"), default="oldest")
+    p = command("select", cmd_select, "Choose cases to draft from the mined candidates (TSV to stdout)")
+    p.add_argument("--number", type=int, required=True, help="Total cases wanted (half buggy, half clean)")
+    p.add_argument("--prefix", help="Case id prefix (default: repository name)")
     p = command("draft", cmd_draft, "Draft a case with an inferred label from a PR")
     p.add_argument("--repo", required=True)
     p.add_argument("--clone", required=True)
@@ -144,6 +160,8 @@ def main(argv=None):
     p.add_argument("--name", required=True)
     p.add_argument("--description", default="")
     p.add_argument("--cases", nargs="*")
+    p.add_argument("--intent-from-fix", action="store_true",
+                   help="Replace each buggy case's intent with its fix's description")
     args = parser.parse_args(argv)
     args.func(args)
 

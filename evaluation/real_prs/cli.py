@@ -64,6 +64,17 @@ def cmd_validate(args):
         raise SystemExit("\n".join(problems))
 
 
+def cmd_status(args):
+    """One line per active case: id, latest run status (or not-started) and number of runs."""
+    out = _out(args)
+    for _, case in _dataset(args).cases():
+        root = out / "runs" / case["id"]
+        runs = [d for d in root.iterdir() if (d / "status.json").is_file()] if root.is_dir() else []
+        latest = scoring.latest_run(root) if runs else None
+        status = scoring.load_run(latest)["status"] if latest else "not-started"
+        print(f"{case['id']}\t{status}\t{len(runs)}")
+
+
 def cmd_plan(args):
     out = _out(args)
     script = runner.render_script(_dataset(args), out, model=args.model,
@@ -245,6 +256,7 @@ def main(argv=None):
 
     p = command("validate", cmd_validate, "Validate the dataset: manifest, cases, diffs and commits", out=False)
     p.add_argument("--skip-commit-check", action="store_true", help="Do not check commits in the dataset repos")
+    command("status", cmd_status, "Print each case's latest NFV run status and run count (TSV)")
     p = command("plan", cmd_plan, "Write <out>/run-plan.sh with NFV commands (never executed)")
     p.add_argument("--model", required=True)
     p.add_argument("--backend", choices=runner.BACKENDS, default="dafny")

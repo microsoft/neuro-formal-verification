@@ -187,3 +187,38 @@ class IntentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SelectCasesTests(unittest.TestCase):
+    def cand(self, number, kinds, merged, eligible=True, evidence=(), later_fixes=()):
+        return {"number": number, "kinds": kinds, "merged_at": merged, "files": {"eligible": eligible},
+                "evidence": list(evidence), "later_fix_commits": list(later_fixes)}
+
+    def setUp(self):
+        fix = {"kind": "fixed-later", "relation": "regression", "ref": "#900"}
+        revert = {"kind": "reverted", "relation": "revert", "ref": "a" * 40}
+        self.candidates = [
+            self.cand(1, ["fixed-later"], "2026-01-01", evidence=[fix]),
+            self.cand(2, ["fixed-later", "reverted"], "2026-03-01", evidence=[fix, revert]),
+            self.cand(3, ["fixed-later"], "2026-02-01", eligible=False, evidence=[fix]),
+            self.cand(4, ["rejected"], None),
+            self.cand(5, ["clean-candidate"], "2026-01-05"),
+            self.cand(6, ["clean-candidate"], "2026-02-05"),
+            self.cand(7, ["clean-candidate"], "2026-03-05", later_fixes=[{"sha": "b" * 40}]),
+            self.cand(8, ["clean-candidate"], "2026-01-02"),
+        ]
+
+    def test_balanced_newest_first_with_fix_refs(self):
+        chosen = miner.select_cases(self.candidates, 4, prefix="z3")
+        self.assertEqual(chosen, [
+            {"number": 2, "id": "z3-2", "source": "reverted", "fix_ref": "a" * 40},
+            {"number": 1, "id": "z3-1", "source": "fixed-later", "fix_ref": "#900"},
+            {"number": 6, "id": "z3-6", "source": "clean", "fix_ref": None},
+            {"number": 5, "id": "z3-5", "source": "clean", "fix_ref": None}])
+
+    def test_odd_counts_favour_buggy_and_existing_cases_count(self):
+        chosen = miner.select_cases(self.candidates, 3, prefix="z3", existing={"z3-2"})
+        self.assertEqual([c["id"] for c in chosen], ["z3-1", "z3-6"])
+
+    def test_short_pools_return_what_is_available(self):
+        self.assertEqual(len(miner.select_cases(self.candidates, 20, prefix="z3")), 5)

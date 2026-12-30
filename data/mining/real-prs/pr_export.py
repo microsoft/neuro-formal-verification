@@ -13,6 +13,12 @@ and local clones into the self-contained, read-only dataset that
   pinned under `refs/nfv/<case-id>/` (so nothing needs a network later);
 - per case: `case.json`, the intent, `change.diff`, and `evidence/<i>.diff` for
   each evidence commit (`git show`) or pull request (`gh pr diff`).
+
+With `intent_from_fix`, each buggy case's intent is replaced by the description
+of its first evidence item (fix PR title and body, or fix/revert commit
+message); everything else is identical, so the result is an alternate dataset
+that differs only in intent. `dataset.json` records the source per case under
+`intent_variant`.
 """
 
 from __future__ import annotations
@@ -25,6 +31,7 @@ import sys
 from pathlib import Path
 
 from evaluation.real_prs import dataset, schema
+from pr_mining import gh_json, intent_from_pr
 
 _GIT_SAFE = ("--no-ext-diff", "--no-textconv", "--no-color")
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -54,6 +61,15 @@ def draft_case(workspace, case: dict, intent: str) -> Path:
 def gh_pr_diff(repository, number) -> str:
     return subprocess.run(["gh", "pr", "diff", str(number), "-R", repository], check=True,
                           capture_output=True, text=True, timeout=120).stdout
+
+
+def fix_description(repository, ref, repo) -> str:
+    """Description of a fixing change: PR title and body for `#N`, else the commit message."""
+    if _PR.fullmatch(ref):
+        pr = gh_json("api", f"repos/{repository}/pulls/{ref[1:]}")
+        return intent_from_pr(pr["title"], pr.get("body"))
+    title, _, body = _git(repo, "log", "-1", "--format=%B", ref).strip().partition("\n")
+    return intent_from_pr(title, body.strip())
 
 
 def _git(repo, *args, text=True):
@@ -88,7 +104,8 @@ def _pins(case):
 
 
 def export_dataset(workspace, clones: dict, out, *, name, description="", case_ids=None,
-                   pr_diff=gh_pr_diff, log=lambda message: print(message, file=sys.stderr)) -> Path:
+                   pr_diff=gh_pr_diff, intent_from_fix=False, fix_description=fix_description,
+                   log=lambda message: print(message, file=sys.stderr)) -> Path:
     """Export the workspace's cases (all label statuses) into a new dataset directory `out`.
 
     `clones` maps `owner/name` to a local clone that contains every needed commit
@@ -112,6 +129,7 @@ def export_dataset(workspace, clones: dict, out, *, name, description="", case_i
         raise ExportError("\n".join(problems))
 
     out.mkdir(parents=True)
+    variant = {}
     try:
         repositories = {}
         for repository in sorted({case["repository"] for _, case in cases}):
@@ -133,12 +151,17 @@ def export_dataset(workspace, clones: dict, out, *, name, description="", case_i
                     raise ExportError(f"{case['id']}: {sha[:10]} was not copied into {repo}")
                 _git(repo, "update-ref", f"refs/nfv/{case['id']}/{role}", sha)
             _export_case(directory, case, out / "cases" / case["id"], repo, pr_diff, log)
+            if intent_from_fix and case["label"] == "buggy":
+                variant[case["id"]] = _replace_intent(case, out / "cases" / case["id"], repo, fix_description)
         for relative in repositories.values():
             if _git(out / relative, "remote").strip():
                 _git(out / relative, "remote", "remove", "origin")
-        (out / "dataset.json").write_text(json.dumps({
-            "format": dataset.FORMAT, "version": dataset.VERSION, "name": name, "description": description,
-            "repositories": repositories}, indent=2) + "\n", encoding="utf-8")
+        manifest = {"format": dataset.FORMAT, "version": dataset.VERSION, "name": name,
+                    "description": description, "repositories": repositories}
+        if intent_from_fix:
+            manifest["intent_variant"] = {"source": "first fix/revert evidence item of each buggy case",
+                                          "cases": variant}
+        (out / "dataset.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         ds = dataset.load_dataset(out)
         valid, invalid = ds.scan()
         problems = invalid + dataset.check_commits(ds)
@@ -148,6 +171,18 @@ def export_dataset(workspace, clones: dict, out, *, name, description="", case_i
         shutil.rmtree(out, ignore_errors=True)
         raise
     return out
+
+
+def _replace_intent(case, target: Path, repo: Path, describe) -> dict:
+    evidence = (case.get("defect") or {}).get("evidence") or []
+    if not evidence:
+        raise ExportError(f"{case['id']}: no fix evidence to take the intent from")
+    item = evidence[0]
+    text = describe(case["repository"], item["ref"], repo)
+    if not isinstance(text, str) or not text.strip():
+        raise ExportError(f"{case['id']}: empty description for {item['ref']}")
+    (target / case["intent_file"]).write_text(text[:schema.MAX_INTENT_CHARS], encoding="utf-8")
+    return {"kind": item["kind"], "ref": item["ref"]}
 
 
 def _export_case(source_dir: Path, case: dict, target: Path, repo: Path, pr_diff, log):

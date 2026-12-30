@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from evaluation.real_prs import cli
-from evaluation.tests.helpers import buggy_case, clean_case, write_case
+from evaluation.tests.helpers import buggy_case, clean_case, write_case, write_run
 
 
 def run(*argv):
@@ -53,6 +53,18 @@ class CliTests(unittest.TestCase):
             run("score", "--dataset", str(data), "--out", str(out))
             self.assertTrue((out / "scores" / "scores.json").is_file())
             self.assertFalse((data / "scores").exists())
+
+    def test_status_lists_latest_run_status_and_run_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data, out = Path(tmp) / "ds", Path(tmp) / "out"
+            for case_id in ("a1", "b1", "c1"):
+                write_case(data, buggy_case(case_id))
+            write_case(data, clean_case("r1", label_status="rejected"))
+            write_run(out / "runs" / "a1", "1" * 32, status="failed", updated_at="2026-12-30T09:00:00+00:00")
+            write_run(out / "runs" / "b1", "2" * 32, status="failed", updated_at="2026-12-30T09:00:00+00:00")
+            write_run(out / "runs" / "b1", "3" * 32, status="completed")
+            lines = run("status", "--dataset", str(data), "--out", str(out)).splitlines()
+        self.assertEqual(lines, ["a1\tfailed\t1", "b1\tcompleted\t2", "c1\tnot-started\t0"])
 
 
 if __name__ == "__main__":
