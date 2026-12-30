@@ -188,7 +188,9 @@ five seconds while `run-plan.sh`, the judge and scoring run. It shows:
   failure diagnostics.
   Each case shows a colour-coded `label:inferred` (amber), `label:confirmed`
   (green) or `label:rejected` (red; listed but not tracked) badge, filterable
-  under the Case header. The case table links each reviewed PR and its fixed-by/reverted-by
+  under the Case header. Rows are tinted by ground-truth label: buggy rows red,
+  clean rows green (a coloured left edge plus a light background), and
+  rejected rows are additionally dimmed. The case table links each reviewed PR and its fixed-by/reverted-by
   evidence; columns sort on click, categorical columns have filters, a search
   box matches case, title, PR, evidence and outcomes, and the view is kept in
   the URL. **diff** buttons open the reviewed change (`git diff base head` in

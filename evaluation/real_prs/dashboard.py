@@ -284,6 +284,10 @@ PAGE_TEMPLATE = """<!doctype html>
  .badge-inferred{background:#fff8c5;color:#7d4e00;border-color:#d4a72c}
  .badge-confirmed{background:#dafbe1;color:#116329;border-color:#4ac26b}
  .badge-rejected{background:#ffebe9;color:#a40e26;border-color:#ff8182}
+ tr.row-buggy td{background:#fff5f5}
+ tr.row-buggy td:first-child{box-shadow:inset 4px 0 0 #cf222e}
+ tr.row-clean td{background:#f3fbf5}
+ tr.row-clean td:first-child{box-shadow:inset 4px 0 0 #2da44e}
  tr.row-rejected td{opacity:.6}
  button.mini{font-size:11px;padding:0 6px;margin-left:6px;border:1px solid #d0d7de;border-radius:4px;background:#f6f8fa;cursor:pointer}
  .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:10}
@@ -413,7 +417,7 @@ function renderCases(rows){
  updateHead(rows); const shown=viewRows(rows,VIEW);
  document.getElementById('shown').textContent='Showing '+shown.length+' of '+rows.length+' cases';
  const tb=clear('cases');
- shown.forEach(r=>{const tr=el('tr'); if(r.label_status==='rejected') tr.className='row-rejected'; const name=el('td');
+ shown.forEach(r=>{const tr=el('tr'); tr.className='row-'+r.label+(r.label_status==='rejected'?' row-rejected':''); const name=el('td');
   const top=el('div',r.case_id); top.appendChild(el('span','label:'+r.label_status,'badge badge-'+r.label_status)); name.appendChild(top);
   if(r.title) name.appendChild(el('div',r.title,'muted'));
   tr.appendChild(name); const pc=el('td');

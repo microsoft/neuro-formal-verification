@@ -113,6 +113,11 @@ class StateTests(unittest.TestCase):
         for status in ("inferred", "confirmed", "rejected"):
             self.assertIn(".badge-" + status, dashboard.PAGE)
 
+    def test_rows_are_colour_coded_by_buggy_or_clean_label(self):
+        self.assertIn("'row-'+r.label", dashboard.PAGE)
+        for label in ("buggy", "clean"):
+            self.assertIn("tr.row-" + label, dashboard.PAGE)
+
     def test_candidates_and_judge_progress(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "candidates").mkdir()
