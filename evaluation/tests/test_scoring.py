@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from evaluation.real_prs import scoring
+from evaluation.real_prs import dataset, scoring
 from evaluation.tests.helpers import buggy_case, clean_case, finding, prop, write_run
 
 
@@ -148,15 +148,19 @@ class ScoreAllTests(unittest.TestCase):
     def test_score_all_reads_layout_and_writes_outputs(self):
         from evaluation.tests.helpers import write_case
         with tempfile.TemporaryDirectory() as tmp:
-            write_case(tmp, buggy_case("b1"))
-            write_run(Path(tmp) / "runs" / "b1", "1" * 32, properties=[prop("P1", "refuted")],
+            data, out = Path(tmp) / "dataset", Path(tmp) / "out"
+            write_case(data, buggy_case("b1"))
+            write_run(out / "runs" / "b1", "1" * 32, properties=[prop("P1", "refuted")],
                       findings=[finding("P1")])
-            (Path(tmp) / "cases" / "b1" / "reproduction.json").write_text(json.dumps(
+            # Reproduction results are bound to a run, so they live with the outputs.
+            (out / "reproductions").mkdir()
+            (out / "reproductions" / "b1.json").write_text(json.dumps(
                 {"run_id": "1" * 32, "properties": {"P1": {"status": "confirmed"}}}), encoding="utf-8")
-            summary = scoring.score_all(tmp)
+            summary = scoring.score_all(dataset.load_dataset(data), out)
             self.assertEqual(summary["refutations"]["confirmed"], 1)
-            self.assertTrue((Path(tmp) / "scores" / "scores.json").exists())
-            self.assertTrue((Path(tmp) / "scores" / "scores.md").exists())
+            self.assertTrue((out / "scores" / "scores.json").exists())
+            self.assertTrue((out / "scores" / "scores.md").exists())
+            self.assertFalse((data / "scores").exists())
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ def add_log(run_dir, events, name="worker.log"):
 class StateTests(unittest.TestCase):
     def test_empty_experiment(self):
         with tempfile.TemporaryDirectory() as tmp:
-            state = dashboard.collect_state(tmp)
+            state = dashboard.collect_state(tmp, tmp)
         self.assertEqual(state["dataset"]["cases"], 0)
         self.assertEqual(state["nfv"]["summary"], {})
         self.assertIsNone(state["results"])
@@ -43,7 +43,7 @@ class StateTests(unittest.TestCase):
             add_log(running, [{"event": "property_completed", "properties_completed": 1, "properties_total": 3},
                               {"event": "property_completed", "properties_completed": 2, "properties_total": 3}],
                     name="launcher.log")
-            state = dashboard.collect_state(tmp)
+            state = dashboard.collect_state(tmp, tmp)
 
         dataset = state["dataset"]
         self.assertEqual(dataset["cases"], 3)
@@ -78,7 +78,7 @@ class StateTests(unittest.TestCase):
                 (judge_dir / name).write_text(json.dumps(
                     {"item_id": f"c1/{run_id}/{item}", "case_id": "c1", "run_id": run_id,
                      "kind": item.rsplit("/", 1)[-1], "verdict": verdicts[item]}) + "\n")
-            state = dashboard.collect_state(tmp)
+            state = dashboard.collect_state(tmp, tmp)
         row = state["nfv"]["cases"][0]
         self.assertEqual((row["status"], row["judge_done"], row["judge_expected"]), ("completed", 3, 3))
         self.assertEqual(state["nfv"]["summary"], {"completed": 1})
@@ -104,7 +104,7 @@ class StateTests(unittest.TestCase):
                 {"kind": "note", "ref": "bench discussion"}]}
             write_case(tmp, buggy_case("b1", defect=defect))
             write_case(tmp, clean_case("c1", pr=None))
-            rows = {r["case_id"]: r for r in dashboard.collect_state(tmp)["nfv"]["cases"]}
+            rows = {r["case_id"]: r for r in dashboard.collect_state(tmp, tmp)["nfv"]["cases"]}
         self.assertEqual(rows["b1"]["pr_url"], "https://github.com/Z3Prover/z3/pull/1001")
         self.assertEqual(rows["b1"]["evidence"], [
             {"kind": "fix", "ref": "#1200", "url": "https://github.com/Z3Prover/z3/pull/1200"},
@@ -128,7 +128,7 @@ class StateTests(unittest.TestCase):
             bad = Path(tmp) / "cases" / "bad"
             bad.mkdir()
             (bad / "case.json").write_text("{not json", encoding="utf-8")
-            state = dashboard.collect_state(tmp)
+            state = dashboard.collect_state(tmp, tmp)
         self.assertEqual(state["dataset"]["cases"], 1)
         self.assertEqual(len(state["dataset"]["invalid"]), 1)
         self.assertIn("bad", state["dataset"]["invalid"][0])
@@ -137,7 +137,7 @@ class StateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             write_case(tmp, buggy_case("b1"))
             write_case(tmp, clean_case("c1", label_status="rejected"))
-            state = dashboard.collect_state(tmp)
+            state = dashboard.collect_state(tmp, tmp)
         self.assertEqual(state["dataset"]["cases"], 1)
         self.assertEqual(state["dataset"]["rejected"], 1)
         self.assertEqual([(r["case_id"], r["label_status"], r["status"]) for r in state["nfv"]["cases"]],
@@ -155,25 +155,26 @@ class StateTests(unittest.TestCase):
         for label in ("buggy", "clean"):
             self.assertIn("tr.row-" + label, dashboard.PAGE)
 
-    def test_candidates_and_judge_progress(self):
+    def test_dataset_metadata_and_judge_progress(self):
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "candidates").mkdir()
-            (Path(tmp) / "candidates" / "candidates.json").write_text(json.dumps({
-                "pull_requests": 50, "candidates": [
-                    {"kinds": ["fixed-later"], "files": {"eligible": True}},
-                    {"kinds": ["fixed-later", "reverted"], "files": {"eligible": True}},
-                    {"kinds": ["rejected"], "files": {"eligible": False}}]}))
+            write_case(tmp, buggy_case("b1"))
             (Path(tmp) / "judge").mkdir()
             rows = [{"item_id": "a", "verdict": {"match": "same-defect"}},
                     {"item_id": "b", "verdict": None, "error": "bad"},
                     {"item_id": "a", "verdict": {"match": "unrelated"}}]
             (Path(tmp) / "judge" / "judgments.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
-            state = dashboard.collect_state(tmp)
-        self.assertEqual(state["dataset"]["candidates"]["pull_requests"], 50)
-        self.assertEqual(state["dataset"]["candidates"]["eligible_by_kind"], {"fixed-later": 2, "reverted": 1})
+            state = dashboard.collect_state(tmp, tmp)
+        self.assertEqual((state["dataset"]["name"], state["dataset"]["description"]), ("test-dataset", "fixture"))
+        self.assertNotIn("candidates", state["dataset"])
         self.assertEqual(state["judge"], {"items": 2, "judged": 1, "errors": 1,
                                           "verdicts": {"judged": 0, "errors": 0},
                                           "coverage": {"judged": 0, "errors": 0}})
+
+    def test_unreadable_dataset_is_reported_not_fatal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = dashboard.collect_state(Path(tmp) / "missing", tmp)
+        self.assertIn("dataset.json", state["dataset"]["error"])
+        self.assertEqual(state["nfv"]["cases"], [])
 
 
 class ViewLogicTests(unittest.TestCase):
@@ -239,92 +240,59 @@ class ViewLogicTests(unittest.TestCase):
 
 
 class DiffTests(unittest.TestCase):
+    """Diffs come precomputed from the dataset; the dashboard runs no git and calls no GitHub API."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.data = Path(self.tmp.name)
-        self.clone = self.data / "z3"
-        self.clone.mkdir()
-
-        def git(*args):
-            return subprocess.run(["git", "-C", str(self.clone), *args], check=True,
-                                  capture_output=True, text=True).stdout.strip()
-
-        git("init", "-q")
-        git("config", "user.email", "t@example.com")
-        git("config", "user.name", "t")
-        (self.clone / "a.cpp").write_text("int f() {\n  return 1;\n}\n")
-        git("add", "a.cpp")
-        git("commit", "-qm", "base")
-        self.base = git("rev-parse", "HEAD")
-        (self.clone / "a.cpp").write_text("int f() {\n  return 2;\n}\n")
-        git("commit", "-qam", "head")
-        self.head = git("rev-parse", "HEAD")
-        (self.clone / "a.cpp").write_text("int f() {\n  return 3;\n}\n")
-        git("commit", "-qam", "Fix f again")
-        self.fix = git("rev-parse", "HEAD")
-        defect = {**buggy_case()["defect"], "evidence": [{"kind": "fixed-by", "ref": self.fix},
-                                                         {"kind": "fixed-by", "ref": "#77"}]}
-        write_case(self.data, buggy_case("b1", base_sha=self.base, head_sha=self.head, defect=defect))
-        self.gh_calls = []
+        self.data = Path(self.tmp.name) / "dataset"
+        self.out = Path(self.tmp.name) / "out"
+        defect = {**buggy_case()["defect"], "evidence": [{"kind": "fixed-by", "ref": "c" * 40},
+                                                         {"kind": "reverted-by", "ref": "#77"},
+                                                         {"kind": "fixed-by", "ref": "#78"}]}
+        write_case(self.data, buggy_case("b1", defect=defect),
+                   change_diff="diff --git a/a.cpp b/a.cpp\n-  return 1;\n+  return 2;\n",
+                   evidence_diffs={"c" * 40: "commit cccc\n    Fix f again\n+  return 3;\n",
+                                   "#77": "diff --git a/b.cpp b/b.cpp\n+fixed\n"})
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def gh(self, repository, number):
-        self.gh_calls.append((repository, number))
-        return "diff --git a/b.cpp b/b.cpp\n+fixed\n"
-
     def diff(self, ref=None, **kwargs):
-        return dashboard.case_diff(self.data, "b1", ref, gh_diff=self.gh, **kwargs)
+        return dashboard.case_diff(self.data, "b1", ref, **kwargs)
 
-    def test_reviewed_change_diff_from_local_clone(self):
+    def test_reviewed_change_diff_and_intent_come_from_the_dataset(self):
         result = self.diff()
-        self.assertIn("-  return 1;", result["diff"])
         self.assertIn("+  return 2;", result["diff"])
-        self.assertEqual(result["title"], f"Reviewed change: PR #1001 ({self.base[:10]}..{self.head[:10]})")
+        self.assertEqual(result["title"], f"Reviewed change: PR #1001 ({'a' * 10}..{'b' * 10})")
+        self.assertEqual(result["intent"], "Make get_bound respect strict optima.")
         self.assertFalse(result["truncated"])
-        self.assertEqual(self.gh_calls, [])
 
-    def test_commit_evidence_diff_includes_message(self):
-        result = self.diff(self.fix)
-        self.assertIn("Fix f again", result["diff"])
-        self.assertIn("+  return 3;", result["diff"])
-        self.assertIsNone(result["intent"])
-
-    def test_reviewed_change_includes_the_intent_given_to_nfv(self):
-        self.assertEqual(self.diff()["intent"], "Make get_bound respect strict optima.")
-
-    def test_pr_evidence_diff_uses_github_and_is_cached(self):
+    def test_evidence_diffs_come_from_the_dataset(self):
+        commit = self.diff("c" * 40)
+        self.assertIn("Fix f again", commit["diff"])
+        self.assertEqual(commit["title"], "fixed by: commit cccccccccc")
+        self.assertIsNone(commit["intent"])
+        self.assertEqual(self.diff("#77")["title"], "reverted by: PR #77")
         self.assertIn("+fixed", self.diff("#77")["diff"])
-        self.diff("#77")
-        self.assertEqual(self.gh_calls, [("Z3Prover/z3", 77)])
+
+    def test_evidence_without_a_shipped_diff_is_unavailable(self):
+        with self.assertRaises(LookupError):
+            self.diff("#78")
 
     def test_unknown_case_or_ref_is_rejected(self):
         with self.assertRaises(KeyError):
-            dashboard.case_diff(self.data, "nope", None, gh_diff=self.gh)
-        for ref in ("#78", "--output=/tmp/x", self.base):
+            dashboard.case_diff(self.data, "nope", None)
+        for ref in ("#79", "--output=/tmp/x", "a" * 40):
             with self.subTest(ref=ref), self.assertRaises(KeyError):
                 self.diff(ref)
 
-    def test_missing_commit_explains_how_to_fetch(self):
-        case = json.loads((self.data / "cases" / "b1" / "case.json").read_text())
-        case["head_sha"] = "e" * 40
-        (self.data / "cases" / "b1" / "case.json").write_text(json.dumps(case))
-        with self.assertRaises(LookupError) as caught:
-            self.diff()
-        self.assertIn("pull/1001/head", str(caught.exception))
-
     def test_large_diff_is_truncated(self):
-        result = self.diff(limit=40)
+        result = self.diff(limit=10)
         self.assertTrue(result["truncated"])
-        self.assertLessEqual(len(result["diff"]), 40)
-
-    def test_clone_override(self):
-        with self.assertRaises(LookupError):
-            self.diff(clone=self.data / "missing")
+        self.assertLessEqual(len(result["diff"]), 10)
 
     def test_diff_route(self):
-        server = dashboard.make_server(self.data, "127.0.0.1", 0, gh_diff=self.gh)
+        server = dashboard.make_server(self.data, self.out, "127.0.0.1", 0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{server.server_address[1]}"
@@ -334,7 +302,8 @@ class DiffTests(unittest.TestCase):
                 self.assertIn("+  return 2;", json.loads(response.read())["diff"])
             with urllib.request.urlopen(base + "/api/diff?case=b1&ref=%2377") as response:
                 self.assertIn("+fixed", json.loads(response.read())["diff"])
-            for query, code in (("case=nope", 404), ("case=b1&ref=%2399", 404), ("", 404)):
+            for query, code in (("case=nope", 404), ("case=b1&ref=%2399", 404), ("", 404),
+                                ("case=b1&ref=%2378", 409)):
                 with self.subTest(query=query), self.assertRaises(urllib.error.HTTPError) as caught:
                     urllib.request.urlopen(base + "/api/diff?" + query)
                 self.assertEqual(caught.exception.code, code)
@@ -352,7 +321,7 @@ class ServerTests(unittest.TestCase):
     def test_routes(self):
         with tempfile.TemporaryDirectory() as tmp:
             write_case(tmp, buggy_case("b1"))
-            server = dashboard.make_server(tmp, "127.0.0.1", 0)
+            server = dashboard.make_server(tmp, tmp, "127.0.0.1", 0)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             base = f"http://127.0.0.1:{server.server_address[1]}"
@@ -405,7 +374,7 @@ class ArtifactTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_lists_runs_files_and_properties_of_latest_completed_run(self):
-        result = dashboard.run_artifacts(self.data, "b1")
+        result = dashboard.run_artifacts(self.data, self.data, "b1")
         self.assertEqual(result["run_id"], self.NEW)
         self.assertEqual([(r["run_id"], r["status"]) for r in result["runs"]],
                          [(self.NEW, "completed"), (self.OLD, "failed")])
@@ -419,30 +388,30 @@ class ArtifactTests(unittest.TestCase):
                          ("P1", "refuted", "property P1", ["r >= 0"]))
 
     def test_explicit_run_and_unknown_ids_are_rejected(self):
-        self.assertEqual(dashboard.run_artifacts(self.data, "b1", self.OLD)["run_id"], self.OLD)
+        self.assertEqual(dashboard.run_artifacts(self.data, self.data, "b1", self.OLD)["run_id"], self.OLD)
         for case_id, run_id in (("nope", None), ("../b1", None), ("c1", None), ("b1", "c" * 32),
                                 ("b1", "../" + self.NEW), ("b1", "status.json")):
             with self.assertRaises(KeyError, msg=(case_id, run_id)):
-                dashboard.run_artifacts(self.data, case_id, run_id)
+                dashboard.run_artifacts(self.data, self.data, case_id, run_id)
 
     def test_reads_only_listed_files(self):
-        result = dashboard.read_artifact(self.data, "b1", self.NEW, "evidence/P1/verification/model.dfy")
+        result = dashboard.read_artifact(self.data, self.data, "b1", self.NEW, "evidence/P1/verification/model.dfy")
         self.assertEqual((result["text"], result["truncated"], result["size"]), ("method M() {}\n", False, 14))
         outside = self.data / "secret.txt"
         outside.write_text("secret")
         (self.run / "link.txt").symlink_to(outside)
-        self.assertNotIn("link.txt", [f["path"] for f in dashboard.run_artifacts(self.data, "b1")["files"]])
+        self.assertNotIn("link.txt", [f["path"] for f in dashboard.run_artifacts(self.data, self.data, "b1")["files"]])
         for path in ("link.txt", "../../../secret.txt", "/etc/passwd", "evidence/../../" + self.OLD + "/run.json",
                      "evidence", "missing.json", ""):
             with self.assertRaises(KeyError, msg=path):
-                dashboard.read_artifact(self.data, "b1", self.NEW, path)
+                dashboard.read_artifact(self.data, self.data, "b1", self.NEW, path)
 
     def test_large_artifact_is_truncated(self):
-        result = dashboard.read_artifact(self.data, "b1", self.NEW, "worker.log", limit=4)
+        result = dashboard.read_artifact(self.data, self.data, "b1", self.NEW, "worker.log", limit=4)
         self.assertEqual((result["text"], result["truncated"], result["size"]), ("star", True, 9))
 
     def test_artifact_routes(self):
-        server = dashboard.make_server(self.data, "127.0.0.1", 0)
+        server = dashboard.make_server(self.data, self.data, "127.0.0.1", 0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{server.server_address[1]}"

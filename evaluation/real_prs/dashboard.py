@@ -1,35 +1,35 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Live, read-only progress dashboard for a real-PR experiment directory.
+"""Live, read-only progress dashboard for a real-PR evaluation.
 
-`python -m evaluation.real_prs dashboard --data <dir> [--host 0.0.0.0] [--port 8765]`
+`python -m evaluation.real_prs dashboard --dataset <dataset> --out <out> [--host 0.0.0.0] [--port 8765]`
 
-Serves one page, `/api/state`, `/api/diff`, `/api/artifacts` and `/api/artifact`. The state is recomputed from the
-experiment directory on every request: dataset statistics, NFV progress per
-case (from each run's `status.json`, `property_completed` log events and the
-incremental `report.json`), LLM-judge progress and live evaluation results.
-`/api/diff` shows a case's reviewed change (`git diff base head` in the local
-clone, which only reads Git objects) or one of its recorded fix/revert
-evidence items (`git show` of a commit, or read-only `gh pr diff`).
-`/api/artifacts` lists the files of one NFV run of a case and its property
-summaries; `/api/artifact` returns the text of one listed file (symlinks are
-never listed or followed, so nothing outside the run directory is served). Nothing
-else is served, nothing is written, and no NFV or judge work runs.
+Serves one page, `/api/state`, `/api/diff`, `/api/artifacts` and `/api/artifact`. The state is recomputed on
+every request from the dataset (cases) and the output directory (NFV runs,
+judge rows): dataset statistics, NFV progress per case (from each run's
+`status.json`, `property_completed` log events and the incremental
+`report.json`), LLM-judge progress and live evaluation results.
+`/api/diff` returns a case's precomputed reviewed-change diff with its intent,
+or the precomputed diff of one recorded evidence item; it runs no git and
+calls no GitHub API. `/api/artifacts` lists the files of one NFV run of a case
+and its property summaries; `/api/artifact` returns the text of one listed file
+(symlinks are never listed or followed, so nothing outside the run directory is
+served). Nothing else is served, nothing is written, and no NFV or judge work runs.
 """
 
 from __future__ import annotations
 
 import json
 import re
-import subprocess
 from collections import Counter
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 
-from . import artifacts, pipeline, schema, scoring
+from . import artifacts, pipeline, scoring
+from .dataset import DatasetError, load_dataset
 
 LOG_NAMES = ("worker.log", "launcher.log")
 
@@ -64,97 +64,49 @@ def _github_url(repository, ref):
 
 
 DIFF_LIMIT = 2_000_000
-_PR_DIFFS: dict = {}
-_GIT_SAFE = ("--no-ext-diff", "--no-textconv", "--no-color")
 
 
-def gh_pr_diff(repository, number) -> str:
-    return subprocess.run(["gh", "pr", "diff", str(number), "-R", repository], check=True,
-                          capture_output=True, text=True, timeout=60).stdout
-
-
-def _git(clone, *args):
-    result = subprocess.run(["git", "-C", str(clone), *args], capture_output=True, timeout=60)
-    return result.returncode, result.stdout.decode("utf-8", errors="replace")
-
-
-def _require_commit(clone, sha, fetch_hint):
-    code, _ = _git(clone, "cat-file", "-e", f"{sha}^{{commit}}")
-    if code != 0:
-        raise LookupError(f"commit {sha[:10]} is not in {clone}; run: git -C {clone} fetch origin {fetch_hint}")
-
-
-def case_diff(data_dir, case_id, ref=None, *, clone=None, gh_diff=gh_pr_diff, limit=DIFF_LIMIT) -> dict:
-    """Diff of a case's reviewed change, or of one of its recorded evidence refs.
+def case_diff(dataset_dir, case_id, ref=None, *, limit=DIFF_LIMIT) -> dict:
+    """Precomputed diff of a case's reviewed change (with its intent), or of one recorded evidence ref.
 
     KeyError: unknown case or a ref that is not recorded evidence of the case.
-    LookupError: the clone, a commit or the GitHub diff is unavailable.
+    LookupError: the dataset ships no diff for that evidence item, or is unreadable.
     """
-    data_dir = Path(data_dir)
-    if not isinstance(case_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", case_id) \
-            or not (data_dir / "cases" / case_id).is_dir():
-        raise KeyError(f"unknown case {case_id!r}")
     try:
-        case = schema.load_case(data_dir / "cases" / case_id)
-    except schema.CaseError as exc:
-        raise KeyError(str(exc)) from exc
-    repo = case["repository"]
-    clone = Path(clone) if clone else data_dir / repo.split("/")[1]
+        ds = load_dataset(dataset_dir)
+    except DatasetError as exc:
+        raise LookupError(str(exc)) from exc
+    case = ds.case(case_id)
+    repo, intent = case["repository"], None
     if ref:
-        evidence = {e["ref"]: e["kind"] for e in (case.get("defect") or {}).get("evidence", [])}
-        if ref not in evidence or not _github_url(repo, ref):
-            raise KeyError(f"{ref!r} is not linkable evidence of {case_id}")
-        kind = evidence[ref].replace("-", " ")
+        kinds = {e["ref"]: e["kind"] for e in (case.get("defect") or {}).get("evidence", [])}
+        if ref not in kinds:
+            raise KeyError(f"{ref!r} is not evidence of {case_id}")
+        text = ds.evidence_diff(case, ref)
+        if text is None:
+            raise LookupError(f"the dataset ships no diff for {ref}")
+        kind = kinds[ref].replace("-", " ")
+        title = f"{kind}: PR {ref}" if ref.startswith("#") else f"{kind}: commit {ref[:10]}"
         url = _github_url(repo, ref)
-        if ref.startswith("#"):
-            number = int(ref[1:])
-            key = (gh_diff, repo, number)
-            if key not in _PR_DIFFS:
-                try:
-                    _PR_DIFFS[key] = gh_diff(repo, number)
-                except (subprocess.SubprocessError, OSError) as exc:
-                    raise LookupError(f"could not read PR #{number} from GitHub: {exc}") from exc
-            title, text = f"{kind}: PR #{number}", _PR_DIFFS[key]
-        else:
-            if not (clone / ".git").exists():
-                raise LookupError(f"no local clone at {clone}")
-            _require_commit(clone, ref, ref)
-            code, text = _git(clone, "show", *_GIT_SAFE, "--format=fuller", ref)
-            if code != 0:
-                raise LookupError(f"git show {ref[:10]} failed")
-            title = f"{kind}: commit {ref[:10]}"
     else:
-        if not (clone / ".git").exists():
-            raise LookupError(f"no local clone at {clone}")
-        hint = f"pull/{case['pr']}/head" if case.get("pr") else case["head_sha"]
-        for sha in (case["base_sha"], case["head_sha"]):
-            _require_commit(clone, sha, hint)
-        code, text = _git(clone, "diff", *_GIT_SAFE, case["base_sha"], case["head_sha"])
-        if code != 0:
-            raise LookupError("git diff failed")
+        text = ds.change_diff(case)
         span = f"{case['base_sha'][:10]}..{case['head_sha'][:10]}"
         title = f"Reviewed change: PR #{case['pr']} ({span})" if case.get("pr") else f"Reviewed change ({span})"
         url = f"https://github.com/{repo}/pull/{case['pr']}/files" if case.get("pr") else None
-    intent = None
-    if not ref:
-        try:
-            intent = schema.read_intent(data_dir / "cases" / case_id, case)
-        except (schema.CaseError, OSError):
-            intent = None
-    truncated = len(text) > limit
+        intent = ds.intent(case)
     return {"case_id": case_id, "ref": ref, "title": title, "url": url,
-            "diff": text[:limit], "truncated": truncated, "intent": intent}
+            "diff": text[:limit], "truncated": len(text) > limit, "intent": intent}
 
 
 ARTIFACT_LIMIT = 2_000_000
 PROPERTY_FIELDS = ("id", "status", "property", "path", "lines", "quote", "purpose", "origin", "formalized")
 
 
-def _run_dirs(data_dir: Path, case_id) -> list:
+def _run_dirs(dataset_dir: Path, out: Path, case_id) -> list:
     if not isinstance(case_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", case_id) \
-            or not (data_dir / "cases" / case_id).is_dir():
+            or not (dataset_dir / "cases" / case_id).is_dir():
         raise KeyError(f"unknown case {case_id!r}")
-    root = data_dir / "runs" / case_id
+    root = out / "runs" / case_id
     runs = [d for d in root.iterdir() if re.fullmatch(r"[0-9a-f]{32}", d.name) and not d.is_symlink()
             and (d / "status.json").is_file()] if root.is_dir() else []
     if not runs:
@@ -162,23 +114,23 @@ def _run_dirs(data_dir: Path, case_id) -> list:
     return runs
 
 
-def _select_run(data_dir: Path, case_id, run_id):
-    runs = _run_dirs(data_dir, case_id)
+def _select_run(dataset_dir, out, case_id, run_id):
+    dataset_dir, out = Path(dataset_dir), Path(out)
+    runs = _run_dirs(dataset_dir, out, case_id)
     if run_id is None:
-        return runs, scoring.latest_run(data_dir / "runs" / case_id)
+        return runs, scoring.latest_run(out / "runs" / case_id)
     for directory in runs:
         if directory.name == run_id:
             return runs, directory
     raise KeyError(f"unknown run {run_id!r} for case {case_id!r}")
 
 
-def run_artifacts(data_dir, case_id, run_id=None) -> dict:
+def run_artifacts(dataset_dir, out, case_id, run_id=None) -> dict:
     """The files NFV wrote for one run of a case (default: the run the table shows).
 
     KeyError: unknown case, a case without runs, or a run ID not belonging to the case.
     """
-    data_dir = Path(data_dir)
-    runs, run_dir = _select_run(data_dir, case_id, run_id)
+    runs, run_dir = _select_run(dataset_dir, out, case_id, run_id)
     listed = []
     for directory in runs:
         try:
@@ -199,15 +151,14 @@ def run_artifacts(data_dir, case_id, run_id=None) -> dict:
             "properties": properties}
 
 
-def read_artifact(data_dir, case_id, run_id, path, *, limit=ARTIFACT_LIMIT) -> dict:
+def read_artifact(dataset_dir, out, case_id, run_id, path, *, limit=ARTIFACT_LIMIT) -> dict:
     """Text of one listed artifact file of a run, truncated at `limit` bytes.
 
     KeyError: unknown case or run, or a path that is not a listed regular file of the run.
     """
-    data_dir = Path(data_dir)
     if not isinstance(run_id, str):
         raise KeyError("a run ID is required")
-    _, run_dir = _select_run(data_dir, case_id, run_id)
+    _, run_dir = _select_run(dataset_dir, out, case_id, run_id)
     if path not in {f["path"] for f in artifacts.run_files(run_dir)}:
         raise KeyError(f"unknown artifact {path!r}")
     data, size = artifacts.read_bytes(run_dir, path, 0, limit + 1)
@@ -254,30 +205,23 @@ def _case_row(case, data_dir: Path, judge_rows=None) -> dict:
     return row
 
 
-def collect_state(data_dir) -> dict:
-    data_dir = Path(data_dir)
-    cases, invalid, rejected = [], [], []
-    root = data_dir / "cases"
-    for directory in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
-        try:
-            case = schema.load_case(directory)
-        except schema.CaseError as exc:
-            invalid.append(str(exc))
-            continue
-        (rejected if case["label_status"] == "rejected" else cases).append((directory, case))
-
-    dataset = {"cases": len(cases), "rejected": len(rejected), "invalid": invalid,
-               "by_label": dict(Counter(c["label"] for _, c in cases)),
-               "by_source": dict(Counter(c["source"] for _, c in cases)),
-               "by_label_status": dict(Counter(c["label_status"] for _, c in cases)),
-               "candidates": None}
-    candidates_path = data_dir / "candidates" / "candidates.json"
-    if candidates_path.is_file():
-        mined = json.loads(candidates_path.read_text(encoding="utf-8"))
-        eligible = Counter(kind for c in mined.get("candidates", [])
-                           if (c.get("files") or {}).get("eligible") for kind in c.get("kinds", []))
-        dataset["candidates"] = {"pull_requests": mined.get("pull_requests"),
-                                 "since": mined.get("since"), "eligible_by_kind": dict(eligible)}
+def collect_state(dataset_dir, out) -> dict:
+    data_dir = Path(out)
+    dataset = {"name": None, "description": "", "error": None, "cases": 0, "rejected": 0, "invalid": [],
+               "by_label": {}, "by_source": {}, "by_label_status": {}}
+    cases, rejected = [], []
+    try:
+        ds = load_dataset(dataset_dir)
+        valid, invalid = ds.scan()
+        for directory, case in valid:
+            (rejected if case["label_status"] == "rejected" else cases).append((directory, case))
+        dataset.update(name=ds.name, description=ds.description, invalid=invalid, cases=len(cases),
+                       rejected=len(rejected),
+                       by_label=dict(Counter(c["label"] for _, c in cases)),
+                       by_source=dict(Counter(c["source"] for _, c in cases)),
+                       by_label_status=dict(Counter(c["label_status"] for _, c in cases)))
+    except DatasetError as exc:
+        dataset["error"] = str(exc)
 
     judge_rows = pipeline.latest_judge_rows(data_dir)
     rows = [_case_row(case, data_dir, judge_rows) for _, case in cases]
@@ -302,9 +246,9 @@ def collect_state(data_dir) -> dict:
     results, result_errors = None, []
     if any(row["run_id"] for row in rows):
         scores = []
-        for directory, case in cases:
+        for _, case in cases:
             run_dir = scoring.latest_run(data_dir / "runs" / case["id"])
-            repro_path = directory / "reproduction.json"
+            repro_path = scoring.reproduction_path(data_dir, case["id"])
             try:
                 reproduction = (json.loads(repro_path.read_text(encoding="utf-8"))
                                 if repro_path.is_file() else None)
@@ -317,7 +261,7 @@ def collect_state(data_dir) -> dict:
         results["errors"] = result_errors
 
     return {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "data_dir": str(data_dir), "dataset": dataset, "nfv": nfv, "judge": judge, "results": results}
+            "dataset_dir": str(Path(dataset_dir)), "out": str(data_dir), "dataset": dataset, "nfv": nfv, "judge": judge, "results": results}
 
 
 VIEW_JS = r"""const COLUMNS=[
@@ -738,12 +682,13 @@ function renderResults(res,r){
 }
 function render(s){
  LAST=s;
- document.getElementById('meta').textContent='Experiment: '+s.data_dir+' | updated '+s.generated_at+' | refreshes every 5 s';
+ document.getElementById('meta').textContent='Dataset: '+(s.dataset.name||s.dataset_dir)+' | output: '+s.out+' | updated '+s.generated_at+' | refreshes every 5 s';
  const d=s.dataset, ds=clear('dataset');
  card(ds,'active cases',d.cases); card(ds,'buggy',d.by_label.buggy||0); card(ds,'clean',d.by_label.clean||0);
  card(ds,'label:inferred',d.by_label_status.inferred||0); card(ds,'label:confirmed',d.by_label_status.confirmed||0); card(ds,'label:rejected',d.rejected);
  const dx=clear('dataset-extra'); dx.appendChild(el('p','Sources: '+kv(d.by_source),'muted'));
- if(d.candidates) dx.appendChild(el('p','Mined since '+d.candidates.since+': '+d.candidates.pull_requests+' closed PRs; eligible candidates: '+kv(d.candidates.eligible_by_kind),'muted'));
+ if(d.description) dx.appendChild(el('p',d.description,'muted'));
+ if(d.error) dx.appendChild(el('div','Dataset unreadable: '+d.error,'err'));
  d.invalid.forEach(m=>dx.appendChild(el('div','Invalid case: '+m,'err')));
  const n=s.nfv, ns=clear('nfv-summary');
  const p=el('div',undefined,'card'); p.appendChild(el('b',n.properties.completed+' / '+n.properties.total)); p.appendChild(el('span','properties analysed')); ns.appendChild(p);
@@ -766,8 +711,9 @@ loadView(); buildHead(); initDiff(); initArtifacts(); refresh(); setInterval(ref
 PAGE = PAGE_TEMPLATE.replace("/*VIEW_JS*/", VIEW_JS)
 
 
-def make_server(data_dir, host="0.0.0.0", port=8765, *, clone=None, gh_diff=gh_pr_diff) -> ThreadingHTTPServer:
-    data_dir = Path(data_dir).expanduser().resolve()
+def make_server(dataset_dir, out, host="0.0.0.0", port=8765) -> ThreadingHTTPServer:
+    dataset_dir = Path(dataset_dir).expanduser().resolve()
+    out = Path(out).expanduser().resolve()
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code, body: bytes, content_type):
@@ -785,8 +731,7 @@ def make_server(data_dir, host="0.0.0.0", port=8765, *, clone=None, gh_diff=gh_p
             if path == "/api/diff":
                 query = parse_qs(parts.query)
                 try:
-                    result = case_diff(data_dir, query.get("case", [""])[0], query.get("ref", [None])[0],
-                                       clone=clone, gh_diff=gh_diff)
+                    result = case_diff(dataset_dir, query.get("case", [""])[0], query.get("ref", [None])[0])
                 except KeyError as exc:
                     return self._send(404, json.dumps({"error": exc.args[0]}).encode("utf-8"), "application/json")
                 except LookupError as exc:
@@ -796,8 +741,8 @@ def make_server(data_dir, host="0.0.0.0", port=8765, *, clone=None, gh_diff=gh_p
                 query = parse_qs(parts.query)
                 case_id, run_id = query.get("case", [""])[0], query.get("run", [None])[0]
                 try:
-                    result = (run_artifacts(data_dir, case_id, run_id) if path == "/api/artifacts" else
-                              read_artifact(data_dir, case_id, run_id, query.get("path", [""])[0]))
+                    result = (run_artifacts(dataset_dir, out, case_id, run_id) if path == "/api/artifacts" else
+                              read_artifact(dataset_dir, out, case_id, run_id, query.get("path", [""])[0]))
                 except KeyError as exc:
                     return self._send(404, json.dumps({"error": exc.args[0]}).encode("utf-8"), "application/json")
                 return self._send(200, json.dumps(result).encode("utf-8"), "application/json")
@@ -805,7 +750,7 @@ def make_server(data_dir, host="0.0.0.0", port=8765, *, clone=None, gh_diff=gh_p
                 self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
             elif path == "/api/state":
                 try:
-                    body = json.dumps(collect_state(data_dir)).encode("utf-8")
+                    body = json.dumps(collect_state(dataset_dir, out)).encode("utf-8")
                 except Exception as exc:  # keep serving while files are being written
                     body = json.dumps({"error": f"{type(exc).__name__}: {exc}"}).encode("utf-8")
                     return self._send(500, body, "application/json")
@@ -819,9 +764,9 @@ def make_server(data_dir, host="0.0.0.0", port=8765, *, clone=None, gh_diff=gh_p
     return ThreadingHTTPServer((host, port), Handler)
 
 
-def serve(data_dir, host="0.0.0.0", port=8765, clone=None):
-    server = make_server(data_dir, host, port, clone=clone)
-    print(f"NFV experiment dashboard for {Path(data_dir).resolve()} on http://{host}:{server.server_address[1]}/ "
+def serve(dataset_dir, out, host="0.0.0.0", port=8765):
+    server = make_server(dataset_dir, out, host, port)
+    print(f"NFV experiment dashboard for {Path(out).resolve()} on http://{host}:{server.server_address[1]}/ "
           "(read-only; Ctrl-C to stop)", flush=True)
     try:
         server.serve_forever()

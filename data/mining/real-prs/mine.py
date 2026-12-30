@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+"""Mine real pull requests into a labelled dataset for `python -m evaluation.real_prs`.
+
+Run from the repository root:
+
+    python data/mining/real-prs/mine.py mine   --workspace W --repo owner/name --clone C --since 2026-01-01
+    python data/mining/real-prs/mine.py draft  --workspace W --repo owner/name --clone C --number N --id ID --source S
+    python data/mining/real-prs/mine.py export --workspace W --clone owner/name=C --out DATASET --name NAME
+
+The workspace (candidates, drafted cases whose `label_status` a human edits)
+and the clone stay outside the repository. `mine` and `draft` use the
+read-only GitHub API through `gh`; `export` writes a new dataset directory.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parents[2])]
+
+import pr_export  # noqa: E402
+import pr_mining as miner  # noqa: E402
+from evaluation.real_prs import schema  # noqa: E402
+
+
+def _workspace(args):
+    return Path(args.workspace).expanduser().resolve()
+
+
+def cmd_mine(args):
+    result = miner.mine(args.repo, args.clone, args.since, branch=args.branch, max_clean=args.max_clean,
+                        clean_before=args.clean_before, clean_order=args.clean_order,
+                        log=lambda m: print(m, file=sys.stderr))
+    out = _workspace(args) / "candidates" / "candidates.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    kinds = {}
+    for c in result["candidates"]:
+        if c["files"]["eligible"]:
+            for k in c["kinds"]:
+                kinds[k] = kinds.get(k, 0) + 1
+    print(f"wrote {out}; eligible candidates by kind: {kinds}")
+
+
+def _review_round_head(repo, number):
+    reviews = miner.gh_json("api", f"repos/{repo}/pulls/{number}/reviews?per_page=100") or []
+    for review in reviews:
+        if review.get("state") == "CHANGES_REQUESTED" and review.get("commit_id"):
+            return review["commit_id"], review.get("html_url", "")
+    raise SystemExit(f"PR {number} has no changes-requested review with a commit")
+
+
+def cmd_draft(args):
+    repo, clone = args.repo, args.clone
+    pr = miner.gh_json("api", f"repos/{repo}/pulls/{args.number}")
+    miner.git(clone, "fetch", "--quiet", "origin", f"pull/{args.number}/head")
+    head = args.head or pr["head"]["sha"]
+    evidence = [{"kind": args.source, "ref": ref} for ref in args.evidence]
+    if args.source == "review-round" and not args.head:
+        head, url = _review_round_head(repo, args.number)
+        evidence.append({"kind": "changes-requested-review", "ref": url or f"#{args.number}"})
+    # NFV diffs base..head, so use the merge base rather than the base-branch tip.
+    base = args.base or miner.git(clone, "merge-base", pr["base"]["sha"], head).strip()
+    case = {"id": args.id, "repository": repo, "pr": args.number, "base_sha": base, "head_sha": head,
+            "label": "clean" if args.source == "clean" else "buggy", "source": args.source,
+            "label_status": "inferred", "intent_file": "intent.md",
+            "defect": None, "notes": args.notes,
+            "provenance": {"title": pr["title"], "author": (pr.get("user") or {}).get("login"),
+                           "merged_at": pr.get("merged_at"), "closed_at": pr.get("closed_at"),
+                           "pr_head_sha": pr["head"]["sha"],
+                           "intent_source": "PR title and current body (edit history not checked)"}}
+    if case["label"] == "buggy":
+        change = miner.git(clone, "diff", "--no-ext-diff", "--no-textconv", base, head)
+        if args.source == "review-round":
+            fix = miner.git(clone, "diff", "--no-ext-diff", "--no-textconv", head, pr["head"]["sha"])
+        elif args.fix_ref:
+            fix = miner.ref_diff(repo, clone, args.fix_ref)
+            evidence.append(miner.fix_evidence(args.source, args.fix_ref))
+        else:
+            fix = ""
+        locations = miner.defect_locations(change, fix) if fix else []
+        first = locations[0] if locations else {}
+        case["defect"] = {"path": first.get("path", ""), "function": first.get("function", ""),
+                          "lines": first.get("lines"), "property": "", "evidence": evidence,
+                          "location_candidates": locations}
+        if case["defect"]["lines"] is None:
+            del case["defect"]["lines"]
+    print(pr_export.draft_case(_workspace(args), case, miner.intent_from_pr(pr["title"], pr.get("body"))))
+
+
+def cmd_export(args):
+    clones = {}
+    for item in args.clone:
+        repository, sep, path = item.partition("=")
+        if not sep:
+            raise SystemExit(f"--clone must be owner/name=PATH, got {item!r}")
+        clones[repository] = Path(path).expanduser().resolve()
+    out = pr_export.export_dataset(_workspace(args), clones, Path(args.out).expanduser(), name=args.name,
+                                   description=args.description,
+                                   case_ids=set(args.cases) if args.cases else None)
+    print(f"wrote dataset {out}; check it with: python -m evaluation.real_prs validate --dataset {out}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="mine.py", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def command(name, func, help_text):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--workspace", required=True, help="Mining workspace (outside the repository)")
+        p.set_defaults(func=func)
+        return p
+
+    p = command("mine", cmd_mine, "Collect candidate changes (read-only GitHub API + local clone)")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--clone", required=True)
+    p.add_argument("--since", required=True, help="ISO date, e.g. 2026-01-01")
+    p.add_argument("--branch", default="origin/master")
+    p.add_argument("--max-clean", type=int, default=40)
+    p.add_argument("--clean-before", help="Only clean candidates merged before this ISO date")
+    p.add_argument("--clean-order", choices=("oldest", "newest"), default="oldest")
+    p = command("draft", cmd_draft, "Draft a case with an inferred label from a PR")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--clone", required=True)
+    p.add_argument("--number", type=int, required=True)
+    p.add_argument("--id", required=True)
+    p.add_argument("--source", choices=schema.SOURCES, required=True)
+    p.add_argument("--fix-ref", help="Fixing/reverting PR (#N) or commit SHA")
+    p.add_argument("--evidence", nargs="*", default=[], help="Extra evidence refs")
+    p.add_argument("--base")
+    p.add_argument("--head")
+    p.add_argument("--notes", default="")
+    p = command("export", cmd_export, "Export the drafted cases as a new evaluation dataset")
+    p.add_argument("--clone", action="append", required=True, help="owner/name=PATH (repeatable)")
+    p.add_argument("--out", required=True, help="New dataset directory (must not exist)")
+    p.add_argument("--name", required=True)
+    p.add_argument("--description", default="")
+    p.add_argument("--cases", nargs="*")
+    args = parser.parse_args(argv)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

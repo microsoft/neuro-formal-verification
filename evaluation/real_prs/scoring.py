@@ -3,8 +3,9 @@
 
 """Mechanical scoring of NFV local-review runs against recorded ground truth.
 
-Inputs per case: `cases/<id>/case.json`, the NFV run under `runs/<id>/<run-id>/`
-and an optional human-filled `cases/<id>/reproduction.json`:
+Inputs per case: the dataset's `cases/<id>/case.json`, and from the output
+directory the NFV run under `runs/<id>/<run-id>/` and an optional human-filled
+`reproductions/<id>.json`:
 
     {"run_id": "<run-id>", "properties": {"<property-id>": {"status": "confirmed",
      "test": "path/to/repro.smt2", "notes": "..."}}}
@@ -428,12 +429,17 @@ def read_judgments(path) -> list[dict]:
     return list(latest.values())
 
 
-def score_all(data_dir, judgments_path=None) -> dict:
-    data_dir = Path(data_dir)
+def reproduction_path(out, case_id) -> Path:
+    return Path(out) / "reproductions" / f"{case_id}.json"
+
+
+def score_all(ds, out, judgments_path=None) -> dict:
+    """Score every case of dataset `ds` from the runs and judge rows under `out`."""
+    data_dir = Path(out)
     scores = []
-    for directory, case in schema.iter_cases(data_dir):
+    for _, case in ds.cases():
         run_dir = latest_run(data_dir / "runs" / case["id"])
-        repro_path = directory / "reproduction.json"
+        repro_path = reproduction_path(data_dir, case["id"])
         reproduction = _load(repro_path) if repro_path.is_file() else None
         scores.append(score_case(case, load_run(run_dir) if run_dir else None, reproduction))
     judgments = read_judgments(judgments_path or data_dir / "judge" / "judgments.jsonl")

@@ -1,11 +1,11 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Benchmark case records: one directory per real-world change.
+"""Case records of a real-PR dataset: one directory per real-world change.
 
-`<data>/cases/<id>/case.json` describes the change and its ground truth;
-`<data>/cases/<id>/intent.md` holds the intent available at head time, which
-is what NFV receives. Ground truth (label, defect) is never passed to NFV.
+`<dataset>/cases/<id>/case.json` describes the change and its ground truth;
+the file named by `intent_file` holds the intent NFV receives. Ground truth
+(label, defect) is never passed to NFV. See `dataset` for the full layout.
 """
 
 from __future__ import annotations
@@ -32,6 +32,11 @@ class CaseError(ValueError):
 
 def _nonempty(value):
     return isinstance(value, str) and value.strip() != ""
+
+
+def _relative_file(value) -> bool:
+    return (_nonempty(value) and not value.startswith("/") and "\\" not in value
+            and all(part not in ("..", ".", "") for part in value.split("/")))
 
 
 def validate_case(case) -> list[str]:
@@ -79,6 +84,8 @@ def validate_case(case) -> list[str]:
                     isinstance(e, dict) and _nonempty(e.get("kind")) and _nonempty(e.get("ref"))
                     for e in evidence):
                 errors.append("defect.evidence must be a list of {kind, ref}")
+            elif not all("diff" not in e or _relative_file(e["diff"]) for e in evidence):
+                errors.append("defect.evidence[].diff must be a relative path inside the case directory")
             if status == "confirmed":
                 for field in ("path", "function", "property"):
                     if not _nonempty(defect.get(field)):
@@ -117,29 +124,3 @@ def load_case(directory) -> dict:
 
 def read_intent(directory, case) -> str:
     return _read_intent(Path(directory), case)
-
-
-def iter_cases(data_dir, include_rejected=False) -> list[tuple[Path, dict]]:
-    root = Path(data_dir) / "cases"
-    cases = []
-    for directory in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
-        case = load_case(directory)
-        if include_rejected or case["label_status"] != "rejected":
-            cases.append((directory, case))
-    return cases
-
-
-def write_case(data_dir, case: dict, intent: str) -> Path:
-    """Validate and create a new case directory; never overwrites."""
-    errors = validate_case(case)
-    if not _nonempty(intent) or len(intent) > MAX_INTENT_CHARS:
-        errors.append(f"intent must be nonempty and at most {MAX_INTENT_CHARS} characters")
-    if errors:
-        raise CaseError("; ".join(errors))
-    directory = Path(data_dir) / "cases" / case["id"]
-    if directory.exists():
-        raise CaseError(f"{directory} already exists")
-    directory.mkdir(parents=True)
-    (directory / "case.json").write_text(json.dumps(case, indent=2) + "\n", encoding="utf-8")
-    (directory / case["intent_file"]).write_text(intent, encoding="utf-8")
-    return directory

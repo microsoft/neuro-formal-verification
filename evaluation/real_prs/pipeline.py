@@ -13,7 +13,7 @@ verdict, and `completed` when all of them do. The judge items of a run are:
 - the property-coverage judge (`coverage.jsonl`): one `coverage` item, for
   buggy cases and for clean cases with at least one property.
 
-`watch` polls the experiment directory, judges every case whose latest run has
+`watch` polls the output directory, judges every case whose latest run has
 completed and still has missing items, and stops when no NFV run is active and
 nothing is left to judge. Each case/run is attempted at most once per watch, so
 an answer that stays invalid is reported instead of retried (and billed) forever.
@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from . import judge, schema, scoring
+from . import judge, scoring
 
 JUDGE_FILES = {"item": "judgments.jsonl", "verdict": "verdicts.jsonl", "coverage": "coverage.jsonl"}
 
@@ -37,28 +37,28 @@ def expected_item_ids(case, run) -> list[str]:
     return ids
 
 
-def latest_judge_rows(data_dir) -> dict:
+def latest_judge_rows(out) -> dict:
     """Latest row per item id across all judge files."""
     rows = {}
     for name in JUDGE_FILES.values():
-        for row in judge.latest_rows(Path(data_dir) / "judge" / name):
+        for row in judge.latest_rows(Path(out) / "judge" / name):
             rows[row["item_id"]] = row
     return rows
 
 
-def judge_progress(data_dir, case, run, rows=None) -> dict:
-    rows = latest_judge_rows(data_dir) if rows is None else rows
+def judge_progress(out, case, run, rows=None) -> dict:
+    rows = latest_judge_rows(out) if rows is None else rows
     expected = expected_item_ids(case, run)
     done = sum(bool((rows.get(i) or {}).get("verdict")) for i in expected)
     invalid = sum(i in rows and not rows[i].get("verdict") for i in expected)
     return {"expected": len(expected), "done": done, "invalid": invalid}
 
 
-def pending_cases(data_dir) -> list[tuple[dict, Path]]:
+def pending_cases(ds, out) -> list[tuple[dict, Path]]:
     """(case, run_dir) for each case whose latest run completed and lacks valid judgements."""
-    data_dir = Path(data_dir)
+    data_dir = Path(out)
     rows, pending = latest_judge_rows(data_dir), []
-    for _, case in schema.iter_cases(data_dir):
+    for _, case in ds.cases():
         run_dir = scoring.latest_run(data_dir / "runs" / case["id"])
         if run_dir is None:
             continue
@@ -71,21 +71,21 @@ def pending_cases(data_dir) -> list[tuple[dict, Path]]:
     return pending
 
 
-def active_runs(data_dir) -> int:
-    data_dir = Path(data_dir)
+def active_runs(ds, out) -> int:
+    data_dir = Path(out)
     count = 0
-    for _, case in schema.iter_cases(data_dir):
+    for _, case in ds.cases():
         run_dir = scoring.latest_run(data_dir / "runs" / case["id"])
         if run_dir is not None and scoring.load_run(run_dir)["status"] == "running":
             count += 1
     return count
 
 
-async def evaluate_once(data_dir, judge_case, attempted=None, parallel=4) -> int:
+async def evaluate_once(ds, out, judge_case, attempted=None, parallel=4) -> int:
     """Run `judge_case(case, run_dir)` for pending cases not yet attempted, `parallel` at a time."""
     attempted = set() if attempted is None else attempted
     todo = []
-    for case, run_dir in pending_cases(data_dir):
+    for case, run_dir in pending_cases(ds, out):
         key = (case["id"], Path(run_dir).name)
         if key not in attempted:
             attempted.add(key)
@@ -100,14 +100,14 @@ async def evaluate_once(data_dir, judge_case, attempted=None, parallel=4) -> int
     return len(todo)
 
 
-async def watch(data_dir, judge_case, interval=30.0, log=print, parallel=4) -> set:
+async def watch(ds, out, judge_case, interval=30.0, log=print, parallel=4) -> set:
     attempted: set = set()
     while True:
-        judged = await evaluate_once(data_dir, judge_case, attempted, parallel)
+        judged = await evaluate_once(ds, out, judge_case, attempted, parallel)
         if judged:
             log(f"judged {judged} case(s)")
-        if not judged and active_runs(data_dir) == 0:
-            left = [c["id"] for c, d in pending_cases(data_dir) if (c["id"], Path(d).name) not in attempted]
+        if not judged and active_runs(ds, out) == 0:
+            left = [c["id"] for c, d in pending_cases(ds, out) if (c["id"], Path(d).name) not in attempted]
             if not left:
                 return attempted
         await asyncio.sleep(interval)

@@ -38,11 +38,40 @@ def clean_case(case_id="z3-2002", **overrides):
     return case
 
 
-def write_case(data_dir, case, intent="Make get_bound respect strict optima."):
+REPO_DIR = "repos/z3"
+
+
+def write_dataset(root, repositories=None, name="test-dataset"):
+    """Create `dataset.json` (once) and the repository directories it names."""
+    root = Path(root)
+    repositories = repositories or {"Z3Prover/z3": REPO_DIR}
+    if not (root / "dataset.json").exists():
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "dataset.json").write_text(json.dumps({
+            "format": "nfv-real-pr-dataset", "version": 1, "name": name,
+            "description": "fixture", "repositories": repositories}), encoding="utf-8")
+        for path in repositories.values():
+            (root / path).mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def write_case(data_dir, case, intent="Make get_bound respect strict optima.",
+               change_diff="diff --git a/src/a.cpp b/src/a.cpp\n-  return 1;\n+  return 2;\n",
+               evidence_diffs=None):
+    """Write one dataset case; `evidence_diffs` maps evidence refs to precomputed diff text."""
+    write_dataset(data_dir)
+    case = json.loads(json.dumps(case))
     directory = Path(data_dir) / "cases" / case["id"]
     directory.mkdir(parents=True, exist_ok=True)
+    for index, item in enumerate((case.get("defect") or {}).get("evidence", [])):
+        if evidence_diffs and item["ref"] in evidence_diffs:
+            (directory / "evidence").mkdir(exist_ok=True)
+            (directory / "evidence" / f"{index}.diff").write_text(evidence_diffs[item["ref"]], encoding="utf-8")
+            item["diff"] = f"evidence/{index}.diff"
     (directory / "case.json").write_text(json.dumps(case), encoding="utf-8")
     (directory / "intent.md").write_text(intent, encoding="utf-8")
+    if change_diff is not None:
+        (directory / "change.diff").write_text(change_diff, encoding="utf-8")
     return directory
 
 

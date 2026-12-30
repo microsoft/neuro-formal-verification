@@ -3,7 +3,7 @@
 
 import unittest
 
-from evaluation.real_prs import miner
+import pr_mining as miner
 
 
 def f(name, status="modified", additions=5, deletions=2):

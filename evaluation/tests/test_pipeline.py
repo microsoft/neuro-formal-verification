@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from evaluation.real_prs import pipeline, scoring
+from evaluation.real_prs import dataset, pipeline, scoring
 from evaluation.tests.helpers import buggy_case, clean_case, finding, prop, write_case, write_run
 
 RUN = "1" * 32
@@ -56,10 +56,10 @@ class ProgressTests(unittest.TestCase):
     def test_pending_cases_are_completed_runs_with_missing_judgements(self):
         with tempfile.TemporaryDirectory() as tmp:
             setup(tmp)
-            self.assertEqual([c["id"] for c, _ in pipeline.pending_cases(tmp)], ["b1"])
+            self.assertEqual([c["id"] for c, _ in pipeline.pending_cases(dataset.load_dataset(tmp), tmp)], ["b1"])
             record(tmp, [f"b1/{RUN}/P1/property", f"b1/{RUN}/P1/refutation", f"b1/{RUN}/verdict",
                          f"b1/{RUN}/coverage"])
-            self.assertEqual(pipeline.pending_cases(tmp), [])
+            self.assertEqual(pipeline.pending_cases(dataset.load_dataset(tmp), tmp), [])
 
     def test_evaluate_once_judges_each_pending_case(self):
         calls = []
@@ -69,13 +69,13 @@ class ProgressTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             setup(tmp)
-            judged = asyncio.run(pipeline.evaluate_once(tmp, judge_case))
+            judged = asyncio.run(pipeline.evaluate_once(dataset.load_dataset(tmp), tmp, judge_case))
         self.assertEqual((judged, calls), (1, [("b1", RUN)]))
 
     def test_active_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
             setup(tmp)
-            self.assertEqual(pipeline.active_runs(tmp), 1)
+            self.assertEqual(pipeline.active_runs(dataset.load_dataset(tmp), tmp), 1)
 
 
 class ConcurrencyTests(unittest.TestCase):
@@ -92,5 +92,5 @@ class ConcurrencyTests(unittest.TestCase):
             for i in range(5):
                 write_case(tmp, clean_case(f"c{i}"))
                 write_run(Path(tmp) / "runs" / f"c{i}", RUN, properties=[prop("P1", "verified")])
-            judged = asyncio.run(pipeline.evaluate_once(tmp, judge_case, parallel=2))
+            judged = asyncio.run(pipeline.evaluate_once(dataset.load_dataset(tmp), tmp, judge_case, parallel=2))
         self.assertEqual((judged, state["peak"]), (5, 2))

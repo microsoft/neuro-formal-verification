@@ -64,6 +64,7 @@ jobs:
           python -m unittest discover -s tests -v
           python -m unittest discover -s workflow/tests -v
           python -m unittest discover -s evaluation/tests -t . -v
+          python -m unittest discover -s data/mining/real-prs -t data/mining/real-prs -v
       - name: Replay saved Dafny and CBMC verdicts without inference
         run: python -m paper.smoke --timeout 60
       - name: Build distributable packages

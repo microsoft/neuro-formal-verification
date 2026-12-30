@@ -15,21 +15,45 @@ scores reported side by side:
 NFV refutations are conditional MODEL refutations; only reproduction on the
 real code confirms a bug, and failure to refute is not evidence of correctness.
 
-All experiment data (cases, NFV runs, judge output, scores, the target
-repository clone) lives in an **experiment directory outside this
-repository**. This package holds only the tooling.
+The evaluation **consumes a preprocessed dataset** and writes everything it
+produces to a separate **output directory**; both live outside this
+repository. It never mines, clones, fetches or labels: datasets are produced
+by [`data/mining/real-prs`](../data/mining/real-prs/README.md) (or any tool
+that writes the format below).
 
-## Experiment directory
+## Dataset
+
+A dataset is a self-contained, read-only directory:
 
 ```
-<data>/
-  z3/                        local clone of the target repository (data only, never built or run)
-  candidates/candidates.json mined facts about candidate changes
+<dataset>/
+  dataset.json               {"format": "nfv-real-pr-dataset", "version": 1, "name": "...",
+                              "description": "...", "repositories": {"owner/name": "repos/<name>"}}
+  repos/<name>/              git clone (no checkout needed) containing every base, head and evidence commit
   cases/<id>/case.json       one change and its ground truth (schema below)
-  cases/<id>/intent.md       intent available at head time; the only text NFV receives
-  cases/<id>/reproduction.json  human-filled reproduction results (optional)
-  runs/<id>/<run-id>/        NFV local review runs (`nfv-workflow local --runs-dir`)
+  cases/<id>/intent.md       the intent NFV receives (file named by `intent_file`)
+  cases/<id>/change.diff     precomputed `git diff base head`
+  cases/<id>/evidence/<i>.diff  optional precomputed diff of evidence item i (`defect.evidence[i].diff`)
+```
+
+Repository paths must stay inside the dataset. The repository must not be
+bare: NFV reads it with `git -C`, which hosts with `safe.bareRepository=explicit`
+refuse for bare repositories. Nothing in the repository is built or run.
+
+```bash
+python -m evaluation.real_prs validate --dataset <dataset>
+```
+
+checks the manifest, every case, its diffs and that every base and head commit
+is in the dataset repository (`--skip-commit-check` skips the last).
+
+## Output directory
+
+```
+<out>/
   run-plan.sh                generated NFV commands, reviewed and run by hand
+  runs/<id>/<run-id>/        NFV local review runs (`nfv-workflow local --runs-dir`)
+  reproductions/<id>.json    human-filled reproduction results (optional)
   judge/judgments.jsonl      per-item LLM-judge rows (append-only; latest row per item counts)
   judge/verdicts.jsonl       merge-verdict judge rows (one per case run)
   judge/coverage.jsonl       property-coverage judge rows (one per case run)
@@ -37,6 +61,8 @@ repository**. This package holds only the tooling.
   judge/human-labels.jsonl   blind human labels for a sample of judged items
   scores/scores.{json,md}    combined report
 ```
+
+Commands take `--dataset <dataset>` and/or `--out <out>`.
 
 ## Case schema (`case.json`)
 
@@ -49,64 +75,23 @@ repository**. This package holds only the tooling.
 | `source` | `fixed-later`, `reverted`, `review-round`, `rejected` (an unmerged PR; buggy) or `clean` |
 | `label_status` | `inferred` (drafted from evidence, not yet checked by a person), `confirmed` (checked), or `rejected` (checked and left out of tracking, scoring and judging) |
 | `intent_file` | Intent file name in the case directory (at most 12,000 characters) |
-| `defect` | Buggy only: `path`, `function`, optional head-side `lines` `[first, last]`, one-sentence violated `property`, `evidence` list of `{kind, ref}`. Required to be complete once `confirmed` |
+| `defect` | Buggy only: `path`, `function`, optional head-side `lines` `[first, last]`, one-sentence violated `property`, `evidence` list of `{kind, ref}` with an optional `diff` (relative path of its precomputed diff in the case directory). Required to be complete once `confirmed` |
 | `provenance`, `notes` | Free-form facts; drafts also record `defect.location_candidates` |
 
 Labels and defects are never given to NFV or used in its prompts.
 
-## Collecting cases
-
-The miner gathers facts; people decide labels.
-
-1. **Mine candidates** (read-only GitHub API plus the local clone):
-   ```bash
-   python -m evaluation.real_prs mine --data <data> --repo Z3Prover/z3 \
-     --clone <data>/z3 --since 2026-01-01 --clean-before 2026-12-01 --clean-order newest
-   ```
-   It flags merged PRs that a later PR or commit **reverts** or **fixes**
-   (`revert`, `regression`/`broke`/`introduced by`, `fix … in #N`,
-   `follow-up to #N`), PRs with a **changes-requested** review, unmerged
-   (**rejected**) PRs, and otherwise **clean candidates**, with later fix-like
-   commits touching the same files listed as a fact. Clean candidates are
-   checked up to `--max-clean` eligible ones, oldest first by default;
-   `--clean-before` leaves time for later fixes to surface, and
-   `--clean-order newest` keeps the clean pool close in time to the buggy
-   cases. Bots are
-   skipped. Each candidate records whether it modifies existing core C/C++
-   source (`src/`, excluding bindings, tests and the shell) within size limits.
-   Follow-ups that apply the same fix elsewhere, refactors and performance-only
-   regressions often match these patterns; confirm that the fix describes a
-   defect in the change's own code.
-2. **Draft a case** from a chosen candidate:
-   ```bash
-   python -m evaluation.real_prs draft --data <data> --repo Z3Prover/z3 --clone <data>/z3 \
-     --number 12345 --id z3-12345 --source fixed-later --fix-ref '#12400'
-   ```
-   Drafts use the merge base, the PR title/body as intent and, for buggy
-   sources, defect-location candidates where the change and its fix (or the
-   post-review commits) touch the same functions. `review-round` drafts use the
-   commit reviewed with *changes requested* as head.
-3. **Confirm by hand**: check the evidence, write the one-sentence violated
-   property, fix the location, remove leaked hindsight from `intent.md`, set
-   `label_status` to `confirmed` (or `rejected`), then run
-   `python -m evaluation.real_prs validate --data <data>`.
-
-Selection guidance: prefer changes to existing functions with cross-file
-callers/callees; avoid docs/CI/bindings/formatting-only, huge refactors and
-pure additions; prefer changes after the reviewer model's training cutoff;
-check that no NFV report already exists on the PR.
-
 ## Running NFV
 
 ```bash
-python -m evaluation.real_prs plan --data <data> --clone <data>/z3 \
+python -m evaluation.real_prs plan --dataset <dataset> --out <out> \
   --model <reviewer-model> --backend dafny
 ```
 
-writes `run-plan.sh`, which is **never executed by the tool**: every `start`
+writes `<out>/run-plan.sh`, which is **never executed by the tool**: every `start`
 is a billable NFV run. Review it, then run it with `nfv-workflow` installed and
 Dafny 4.11.0 / Z3 4.12.1 available (or `--runtime docker --image ...`). Each
-case uses `--runs-dir <data>/runs/<id>`, base/head commits and its `intent.md`.
+case uses the dataset repository as `--repo-path`, `--runs-dir <out>/runs/<id>`,
+its base/head commits and its intent file. Nothing is fetched.
 
 Each case's "latest run" (used by the dashboard and scoring) is its most recent
 completed run, or, when none has completed, its most recent run of any status,
@@ -135,7 +120,7 @@ Every `start` creates `runs/<case>/<run-id>/`:
 
 For each refuted property, try to turn the counterexample inputs into a
 concrete test on the head commit (for example an `.smt2` query or a small
-driver), in a sandbox. Record the result in `cases/<id>/reproduction.json`:
+driver), in a sandbox. Record the result in `<out>/reproductions/<id>.json`:
 
 ```json
 {"run_id": "<run-id>", "properties": {"<property-id>": {"status": "confirmed", "test": "...", "notes": "..."}}}
@@ -148,7 +133,7 @@ turned into a test). The file is bound to one run ID; scoring rejects stale file
 ## Scoring
 
 ```bash
-python -m evaluation.real_prs score --data <data>
+python -m evaluation.real_prs score --dataset <dataset> --out <out>
 ```
 
 Scores the latest completed run of each case whose label is not `rejected`:
@@ -165,8 +150,8 @@ Scores the latest completed run of each case whose label is not `rejected`:
 ## LLM judge
 
 ```bash
-python -m evaluation.real_prs judge-smoke --data <data> --model <judge-model>   # one synthetic item
-python -m evaluation.real_prs judge --data <data> --model <judge-model> --clone <data>/z3
+python -m evaluation.real_prs judge-smoke --out <out> --model <judge-model>   # one synthetic item
+python -m evaluation.real_prs judge --dataset <dataset> --out <out> --model <judge-model>
 ```
 
 The judge uses NFV's pinned Copilot SDK client. When launching from inside a
@@ -181,7 +166,8 @@ property gets a `property` item: `meaningful`, `trivial` or `off-intent`.
 Verdicts must be strict JSON with a cited reason; an invalid answer is retried
 once and otherwise recorded as an error, to be retried by a later run. The
 judge sees the intent, location, quote, head source excerpt, formal clauses,
-assumptions, raw counterexample inputs and the recorded defect. **NFV's own
+assumptions, raw counterexample inputs and the recorded defect (head source
+excerpts come from the dataset repository). **NFV's own
 failure narrative (`explanation`, `presentation`) is withheld.** The judge
 model must differ from the reviewer model unless `--allow-same-model` is given.
 Rows record the model, rubric version and prompt hash.
@@ -216,7 +202,8 @@ missing, not counted.
 Do NFV's properties capture the defect? The judge sees the intent, the
 reviewed diff, the ground truth (recorded defect, its fix/revert diff and head
 excerpt) and every property with its formal clauses and head-source excerpt,
-but **no proof or refutation outcome**. For a buggy case it labels each
+but **no proof or refutation outcome**. Diffs come from the dataset (the fix
+diff is the first evidence item's precomputed diff). For a buggy case it labels each
 property `detects` (violated on the real head code because of the defect),
 `related` (about the defective behaviour but would still hold) or `unrelated`,
 and the set `covered` / `partial` / `missed` (checked for consistency) with the
@@ -241,10 +228,10 @@ expected to reject a change whose defect no property covers.
 ### Judging as runs complete
 
 ```bash
-python -m evaluation.real_prs evaluate --data <data> --model <judge-model> [--once] [--parallel 4]
+python -m evaluation.real_prs evaluate --dataset <dataset> --out <out> --model <judge-model> [--once] [--parallel 4]
 ```
 
-watches the experiment directory and, as soon as a case's latest NFV run has
+watches the output directory and, as soon as a case's latest NFV run has
 completed, runs all three judges for it (per-item, merge verdict, property
 coverage; billable). It stops when no NFV run is active and nothing is left to
 judge; `--once` judges what is pending and exits. Each case run is attempted at
@@ -255,9 +242,9 @@ is reported rather than re-billed; rerun `evaluate` to retry it. Run with
 Calibrate against people:
 
 ```bash
-python -m evaluation.real_prs human-sample --data <data> --fraction 0.3
+python -m evaluation.real_prs human-sample --out <out> --fraction 0.3
 # label judge/human-labels.todo.jsonl blind to the judge; save as judge/human-labels.jsonl
-python -m evaluation.real_prs agreement --data <data>
+python -m evaluation.real_prs agreement --out <out>
 ```
 
 reports per-field agreement and Cohen's kappa. Report judge metrics only with
@@ -266,14 +253,14 @@ that agreement.
 ## Dashboard
 
 ```bash
-python -m evaluation.real_prs dashboard --data <data> --host 0.0.0.0 --port 8765
+python -m evaluation.real_prs dashboard --dataset <dataset> --out <out> --host 0.0.0.0 --port 8765
 ```
 
 serves a live, read-only page at `http://<host>:8765/` that refreshes every
 five seconds while `run-plan.sh`, the judge and scoring run. It shows:
 
 - **Dataset:** active, buggy and clean cases, `label:inferred`, `label:confirmed` and `label:rejected` counts,
-  sources, mined-candidate counts and invalid case files.
+  sources, the dataset's name and description, and invalid case files.
 - **NFV progress:** per-case status (`running` while NFV works,
   `evaluating` once the NFV run has completed but not every LLM-judge item for
   it has a valid verdict, then `completed`; with `LLM judge done / expected`),
@@ -288,11 +275,11 @@ five seconds while `run-plan.sh`, the judge and scoring run. It shows:
   rejected rows are additionally dimmed. The case table links each reviewed PR and its fixed-by/reverted-by
   evidence; columns sort on click, categorical columns have filters, a search
   box matches case, title, PR, evidence and outcomes, and the view is kept in
-  the URL. **diff** buttons open the reviewed change (`git diff base head` in
-  the local clone, `<data>/<repository name>` or `--clone`) or an evidence
-  item (`git show` for a commit, `gh pr diff` for a PR) in a modal with a
+  the URL. **diff** buttons open the reviewed change or an evidence item
+  from the dataset's precomputed diffs (the dashboard runs no git and calls no
+  GitHub API) in a modal with a
   per-file summary; for the reviewed change, a side pane shows the case's
-  `intent.md` (the PR title and description, verbatim, as given to NFV). **artifacts** buttons (cases with a run) open the run's
+  intent, exactly as given to NFV. **artifacts** buttons (cases with a run) open the run's
   files in a modal: properties in report order with their outcome badge, the
   property text, location and formalized clauses, and each property's files
   with the outcome, final Dafny model and verifier output first. JSON is shown
@@ -311,8 +298,8 @@ five seconds while `run-plan.sh`, the judge and scoring run. It shows:
   individual findings sound?* (per-item judge). `score` writes the same numbers
   as tables to `scores/scores.md`.
 
-The server only exposes `/`, `/api/state`, `/api/diff` (recorded cases and
-evidence only) and `/api/artifacts` / `/api/artifact` (regular files inside a
+The server only exposes `/`, `/api/state`, `/api/diff` (precomputed diffs of
+recorded cases and evidence only) and `/api/artifacts` / `/api/artifact` (regular files inside a
 case's run directories; symlinks are neither listed nor followed), and does not
 run NFV or the judge. Run logs include the authenticated Copilot login and quota. Binding `0.0.0.0` makes the experiment's case titles, labels
 and progress visible to anyone who can reach the port; use `--host 127.0.0.1`
@@ -324,5 +311,5 @@ on shared machines.
 python -m unittest discover -s evaluation/tests -t .
 ```
 
-The tests are offline; they use synthetic run directories and a fake chat
-client, and never call GitHub or a model.
+The tests are offline; they use synthetic datasets and run directories, a
+fake chat client and temporary Git repositories, and never call GitHub or a model.

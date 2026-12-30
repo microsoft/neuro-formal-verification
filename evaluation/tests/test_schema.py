@@ -1,12 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-import tempfile
 import unittest
-from pathlib import Path
 
 from evaluation.real_prs import schema
-from evaluation.tests.helpers import buggy_case, clean_case, write_case
+from evaluation.tests.helpers import buggy_case, clean_case
 
 
 class ValidateCaseTests(unittest.TestCase):
@@ -53,47 +51,13 @@ class ValidateCaseTests(unittest.TestCase):
                 self.assertTrue(schema.validate_case(buggy_case(label_status=status)))
 
 
-class LoadCaseTests(unittest.TestCase):
-    def test_load_and_iterate_cases(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            write_case(tmp, buggy_case("z3-1"))
-            write_case(tmp, clean_case("z3-2"))
-            write_case(tmp, clean_case("z3-3", label_status="rejected"))
-            ids = [case["id"] for _, case in schema.iter_cases(tmp)]
-            self.assertEqual(ids, ["z3-1", "z3-2"])
-            ids = [case["id"] for _, case in schema.iter_cases(tmp, include_rejected=True)]
-            self.assertEqual(ids, ["z3-1", "z3-2", "z3-3"])
-
-    def test_id_must_match_directory(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = write_case(tmp, buggy_case("z3-1"))
-            directory.rename(Path(tmp) / "cases" / "other")
-            with self.assertRaises(schema.CaseError):
-                schema.load_case(Path(tmp) / "cases" / "other")
-
-    def test_intent_must_exist_and_respect_nfv_budget(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = write_case(tmp, buggy_case(), intent="  ")
-            with self.assertRaises(schema.CaseError):
-                schema.load_case(directory)
-            (directory / "intent.md").write_text("x" * 12001, encoding="utf-8")
-            with self.assertRaises(schema.CaseError):
-                schema.load_case(directory)
-            (directory / "intent.md").unlink()
-            with self.assertRaises(schema.CaseError):
-                schema.load_case(directory)
-
-
-class WriteCaseTests(unittest.TestCase):
-    def test_write_case_validates_and_refuses_overwrite(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = schema.write_case(tmp, buggy_case(), "Intent text")
-            self.assertEqual(schema.load_case(path)["id"], "z3-1001")
-            with self.assertRaises(schema.CaseError):
-                schema.write_case(tmp, buggy_case(), "Intent text")
-            with self.assertRaises(schema.CaseError):
-                schema.write_case(tmp, buggy_case("z3-9", label="nope"), "Intent")
-            self.assertFalse((Path(tmp) / "cases" / "z3-9").exists())
+class EvidenceDiffFieldTests(unittest.TestCase):
+    def test_evidence_diff_must_be_a_relative_path_inside_the_case(self):
+        for diff, ok in (("evidence/0.diff", True), ("../x.diff", False), ("/etc/passwd", False),
+                         ("evidence/../../x", False), ("", False)):
+            defect = {**buggy_case()["defect"], "evidence": [{"kind": "fixed-by", "ref": "#7", "diff": diff}]}
+            with self.subTest(diff=diff):
+                self.assertEqual(schema.validate_case(buggy_case(defect=defect)) == [], ok)
 
 
 if __name__ == "__main__":
