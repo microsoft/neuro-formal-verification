@@ -54,8 +54,11 @@ def _progress_from_logs(run_dir: Path):
 
 
 def _github_url(repository, ref):
-    """Link `#N` to a pull request and a full SHA to a commit; other refs stay text."""
+    """Link `#N` to a pull request, a full SHA to a commit and a URL of the case's repository
+    (a comment, review or check run) to itself; other refs stay text."""
     base = f"https://github.com/{repository}"
+    if ref.startswith(base + "/"):
+        return ref
     if re.fullmatch(r"#\d+", ref):
         return f"{base}/pull/{ref[1:]}"
     if re.fullmatch(r"[0-9a-f]{40}", ref):
@@ -177,7 +180,9 @@ def _case_row(case, data_dir: Path, judge_rows=None) -> dict:
            "title": (case.get("provenance") or {}).get("title"),
            "run_id": None, "status": "not started", "phase": None, "updated_at": None,
            "properties_completed": 0, "properties_total": None, "outcomes": {}, "diagnostic": None,
-           "nfv_status": None, "judge_done": 0, "judge_expected": None, "judge_invalid": 0}
+           "nfv_status": None, "judge_done": 0, "judge_expected": None, "judge_invalid": 0,
+           "llm_verdict": None, "llm_confidence": None, "llm_correct": None, "llm_reason": None,
+           "llm_blocking": None, "llm_coverage": None}
     run_dir = scoring.latest_run(data_dir / "runs" / case["id"])
     if run_dir is None:
         return row
@@ -193,6 +198,17 @@ def _case_row(case, data_dir: Path, judge_rows=None) -> dict:
     elif row["status"] == "completed":
         row["properties_total"] = row["properties_completed"]
     row["nfv_status"] = row["status"]
+    rows = judge_rows if judge_rows is not None else pipeline.latest_judge_rows(data_dir)
+    verdict = (rows.get(f"{case['id']}/{run_dir.name}/verdict") or {}).get("verdict")
+    if verdict:
+        # Buggy is the positive class: rejecting a buggy change or accepting a clean one is correct.
+        row.update(llm_verdict=verdict.get("decision"), llm_confidence=verdict.get("confidence"),
+                   llm_reason=verdict.get("reason"),
+                   llm_blocking=(verdict.get("blocking_issue") or {}).get("description"),
+                   llm_correct=(verdict.get("decision") == "reject") == (case["label"] == "buggy"))
+    coverage = (rows.get(f"{case['id']}/{run_dir.name}/coverage") or {}).get("verdict")
+    if coverage:
+        row["llm_coverage"] = coverage.get("coverage")
     if row["status"] == "completed":
         # A finished NFV run is still being evaluated until every LLM-judge item has a valid verdict.
         progress = pipeline.judge_progress(data_dir, case, run, judge_rows)
@@ -270,6 +286,8 @@ VIEW_JS = r"""const COLUMNS=[
  {key:'label',label:'Label',facet:true},
  {key:'source',label:'Source',facet:true},
  {key:'status',label:'Status',facet:true},
+ {key:'llm_verdict',label:'LLM verdict',facet:true},
+ {key:'llm_coverage',label:'Coverage',facet:true},
  {key:'phase',label:'Phase',facet:true},
  {key:'progress',label:'Properties'},
  {key:'outcomes',label:'Outcomes'},
@@ -283,7 +301,7 @@ function sortValue(r,key){
  const v=r[key]; return v===null||v===undefined||v===''?null:v;}
 function searchText(r){
  return [r.case_id,r.title,r.pr===null||r.pr===undefined?'':'#'+r.pr,r.label,r.source,'label:'+r.label_status,r.status,
-  r.phase,outcomeText(r.outcomes),...(r.evidence||[]).map(e=>e.kind+' '+e.ref)]
+  r.phase,outcomeText(r.outcomes),r.llm_verdict?'llm:'+r.llm_verdict:null,...(r.evidence||[]).map(e=>e.kind+' '+e.ref)]
   .filter(x=>x!==null&&x!==undefined).join(' ').toLowerCase();}
 const COLLATOR=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 function compareValues(a,b){return typeof a==='number'&&typeof b==='number'?a-b:COLLATOR.compare(String(a),String(b));}
@@ -350,6 +368,14 @@ PAGE_TEMPLATE = """<!doctype html>
  tr.row-clean td{background:#f3fbf5}
  tr.row-clean td:first-child{box-shadow:inset 4px 0 0 #2da44e}
  tr.row-rejected td{opacity:.6}
+ .verdict{display:inline-block;padding:1px 8px;border-radius:10px;font-weight:600;border:1px solid}
+ .v-reject{background:#ffebe9;color:#a40e26;border-color:#ff8182}
+ .v-accept{background:#dafbe1;color:#116329;border-color:#4ac26b}
+ .v-wrong{outline:2px dashed #8c959f;outline-offset:1px;margin-bottom:4px}
+ .clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;max-width:22em}
+ .cov-covered{background:#dafbe1;color:#116329;border-color:#4ac26b}
+ .cov-partial{background:#fff8c5;color:#7d4e00;border-color:#d4a72c}
+ .cov-missed{background:#ffebe9;color:#a40e26;border-color:#ff8182}
  button.mini{font-size:11px;padding:0 6px;margin-left:6px;border:1px solid #d0d7de;border-radius:4px;background:#f6f8fa;cursor:pointer}
  .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:10}
  .modal[hidden]{display:none}
@@ -587,6 +613,9 @@ function kv(o){return Object.entries(o||{}).map(([k,v])=>k+': '+v).join(', ')||'
 function link(text,url){if(typeof url==='string'&&url.startsWith('https://github.com/')){const a=el('a',text); a.href=url; a.target='_blank'; a.rel='noopener noreferrer'; return a;} return el('span',text);}
 function bar(done,total){const w=el('span'); const b=el('div',undefined,'bar'); const f=el('span'); f.style.width=(total?Math.min(100,100*done/total):0)+'%'; b.appendChild(f); w.appendChild(b); w.appendChild(el('span',' '+done+' / '+(total??'?'))); return w;}
 function table(parent,rows){const t=el('table'); const tb=el('tbody'); rows.forEach(([k,v])=>{const tr=el('tr'); tr.appendChild(el('th',k)); tr.appendChild(el('td',v)); tb.appendChild(tr);}); t.appendChild(tb); parent.appendChild(t);}
+function evidenceText(e){
+ if(e.ref.startsWith('https://')){const tail=e.ref.split('#')[1]; return tail?tail.replace(/^issuecomment-/,'comment ').replace(/^discussion_r/,'review comment ').replace(/^pullrequestreview-/,'review '):e.ref.includes('/job/')?'check run':'link';}
+ return e.url&&e.ref.length===40?e.ref.slice(0,10):e.ref;}
 function renderCases(rows){
  updateHead(rows); const shown=viewRows(rows,VIEW);
  document.getElementById('shown').textContent='Showing '+shown.length+' of '+rows.length+' cases';
@@ -596,13 +625,20 @@ function renderCases(rows){
   if(r.title) name.appendChild(el('div',r.title,'muted'));
   tr.appendChild(name); const pc=el('td');
   if(r.pr_url){const d=el('div'); d.appendChild(el('span','reviewed: ')); d.appendChild(link('PR #'+r.pr,r.pr_url)); d.appendChild(diffButton(r.case_id,null,'reviewed change')); pc.appendChild(d);} else pc.appendChild(el('div','-'));
-  (r.evidence||[]).forEach(e=>{const d=el('div',undefined,'muted'); d.appendChild(el('span',e.kind.replace(/-/g,' ')+': ')); d.appendChild(link(e.url&&e.ref.length===40?e.ref.slice(0,10):e.ref,e.url)); if(e.url) d.appendChild(diffButton(r.case_id,e.ref,e.kind)); pc.appendChild(d);});
+  (r.evidence||[]).forEach(e=>{const d=el('div',undefined,'muted'); d.appendChild(el('span',e.kind.replace(/-/g,' ')+': ')); d.appendChild(link(evidenceText(e),e.url)); if(e.url&&!e.ref.startsWith('https://')) d.appendChild(diffButton(r.case_id,e.ref,e.kind)); pc.appendChild(d);});
   tr.appendChild(pc); tr.appendChild(el('td',r.label)); tr.appendChild(el('td',r.source));
   const st=el('td',r.status,'s-'+r.status.replace(' ','-'));
   if(r.judge_expected) st.appendChild(el('div','LLM judge '+r.judge_done+' / '+r.judge_expected,'muted'));
   if(r.run_id){const b=el('button','artifacts','mini'); b.type='button'; b.title='View NFV artifacts';
    b.addEventListener('click',()=>openArtifacts(r.case_id,null,b)); st.appendChild(b);}
   if(r.diagnostic) st.appendChild(el('div',r.diagnostic,'err')); tr.appendChild(st);
+  const vc=el('td');
+  if(r.llm_verdict){const b=el('span',r.llm_verdict+(r.llm_correct?' ✓':' ✗'),'verdict v-'+r.llm_verdict+(r.llm_correct?' v-right':' v-wrong'));
+   b.title=(r.llm_correct?'correct':'wrong')+' for a '+r.label+' PR; confidence '+r.llm_confidence+'/5'+(r.llm_reason?'. '+r.llm_reason:''); vc.appendChild(b);
+   vc.appendChild(el('div','confidence '+r.llm_confidence+'/5','muted'));
+   if(r.llm_blocking){const bl=el('div',r.llm_blocking,'muted clamp'); bl.title=r.llm_blocking; vc.appendChild(bl);}} else vc.textContent='-';
+  tr.appendChild(vc);
+  const cc=el('td'); if(r.llm_coverage){cc.appendChild(el('span',r.llm_coverage,'verdict cov-'+r.llm_coverage));} else cc.textContent='-'; tr.appendChild(cc);
   tr.appendChild(el('td',r.phase||'-')); const pr=el('td'); if(r.run_id) pr.appendChild(bar(r.properties_completed,r.properties_total)); else pr.textContent='-'; tr.appendChild(pr);
   tr.appendChild(el('td',kv(r.outcomes))); tr.appendChild(el('td',r.updated_at||'-')); tb.appendChild(tr);});
 }

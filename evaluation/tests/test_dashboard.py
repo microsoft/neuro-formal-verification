@@ -87,6 +87,44 @@ class StateTests(unittest.TestCase):
         self.assertEqual(state["judge"]["verdicts"], {"judged": 1, "errors": 0})
         self.assertEqual(state["judge"]["coverage"], {"judged": 1, "errors": 0})
 
+    def test_rows_carry_the_llm_verdict_and_coverage_of_their_latest_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_case(tmp, buggy_case("b1"))
+            write_case(tmp, buggy_case("b2"))
+            write_case(tmp, clean_case("c1"))
+            run = "1" * 32
+            for case_id in ("b1", "b2", "c1"):
+                write_run(Path(tmp) / "runs" / case_id, run, properties=[prop("P1", "verified")])
+            judge_dir = Path(tmp) / "judge"
+            judge_dir.mkdir()
+            blocking = {"description": "Strict bound is dropped", "path": "src/a.cpp"}
+            verdicts = [("b1", run, {"decision": "reject", "confidence": 4, "reason": "Drops the bound.",
+                                     "blocking_issue": blocking}),
+                        ("b2", run, {"decision": "accept", "confidence": 3, "reason": "Looks fine.",
+                                     "blocking_issue": None}),
+                        ("b2", "9" * 32, {"decision": "reject", "confidence": 5, "reason": "stale run",
+                                          "blocking_issue": None})]
+            (judge_dir / "verdicts.jsonl").write_text("".join(json.dumps(
+                {"item_id": f"{c}/{r}/verdict", "case_id": c, "run_id": r, "kind": "verdict", "verdict": v}) + "\n"
+                for c, r, v in verdicts))
+            (judge_dir / "coverage.jsonl").write_text(json.dumps(
+                {"item_id": f"b1/{run}/coverage", "case_id": "b1", "run_id": run, "kind": "coverage",
+                 "verdict": {"properties": [{"id": "P1", "label": "related", "reason": "r"}], "reason": "r",
+                             "coverage": "partial", "missing_property": "x"}}) + "\n")
+            rows = {r["case_id"]: r for r in dashboard.collect_state(tmp, tmp)["nfv"]["cases"]}
+        self.assertEqual((rows["b1"]["llm_verdict"], rows["b1"]["llm_confidence"], rows["b1"]["llm_correct"]),
+                         ("reject", 4, True))
+        self.assertEqual(rows["b1"]["llm_reason"], "Drops the bound.")
+        self.assertEqual(rows["b1"]["llm_blocking"], "Strict bound is dropped")
+        self.assertEqual(rows["b1"]["llm_coverage"], "partial")
+        self.assertEqual((rows["b2"]["llm_verdict"], rows["b2"]["llm_correct"]), ("accept", False))
+        self.assertIsNone(rows["b2"]["llm_coverage"])
+        self.assertEqual((rows["c1"]["llm_verdict"], rows["c1"]["llm_correct"]), (None, None))
+
+    def test_page_has_llm_verdict_and_coverage_columns(self):
+        for marker in ("key:'llm_verdict'", "key:'llm_coverage'", "LLM verdict", ".v-reject", ".v-accept"):
+            self.assertIn(marker, dashboard.PAGE)
+
     def test_page_shows_evaluating_status_and_holistic_results(self):
         for needle in (".s-evaluating", "judge_done", "merge verdict", "property coverage", "funnel"):
             self.assertIn(needle, dashboard.PAGE)
@@ -112,6 +150,21 @@ class StateTests(unittest.TestCase):
             {"kind": "note", "ref": "bench discussion", "url": None}])
         self.assertIsNone(rows["c1"]["pr_url"])
         self.assertEqual(rows["c1"]["evidence"], [])
+
+    def test_github_url_evidence_links_to_itself_but_only_for_the_case_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            comment = "https://github.com/Z3Prover/z3/pull/1001#issuecomment-5"
+            defect = {**buggy_case()["defect"], "evidence": [
+                {"kind": "issue-comment", "ref": comment},
+                {"kind": "check-run", "ref": "https://evil.example/x"},
+                {"kind": "issue-comment", "ref": "https://github.com/other/repo/pull/1#x"}]}
+            write_case(tmp, buggy_case("b1", defect=defect))
+            row = dashboard.collect_state(tmp, tmp)["nfv"]["cases"][0]
+        self.assertEqual([e["url"] for e in row["evidence"]], [comment, None, None])
+
+    def test_page_clamps_long_verdict_text_and_shortens_url_evidence(self):
+        for marker in (".clamp", "function evidenceText(", "e.ref.startsWith('https://')"):
+            self.assertIn(marker, dashboard.PAGE)
 
     def test_page_links_only_https_github(self):
         self.assertIn("pr_url", dashboard.PAGE)
@@ -184,11 +237,13 @@ class ViewLogicTests(unittest.TestCase):
         {"case_id": "z3-2", "pr": 2, "title": "Fix bounds", "label": "buggy", "source": "fixed-later",
          "label_status": "confirmed", "status": "running", "phase": "analyzing",
          "properties_completed": 1, "properties_total": 4, "outcomes": {"refuted": 1},
-         "updated_at": "2026-12-30T10:00:00", "evidence": [{"kind": "fix", "ref": "#77"}]},
+         "updated_at": "2026-12-30T10:00:00", "evidence": [{"kind": "fix", "ref": "#77"}],
+         "llm_verdict": "reject", "llm_confidence": 4, "llm_correct": True, "llm_coverage": "partial"},
         {"case_id": "z3-10", "pr": 10, "title": "Speed up mul", "label": "clean", "source": "clean",
          "label_status": "inferred", "status": "completed", "phase": "finished",
          "properties_completed": 3, "properties_total": 3, "outcomes": {"verified": 3},
-         "updated_at": "2026-12-30T11:00:00", "evidence": []},
+         "updated_at": "2026-12-30T11:00:00", "evidence": [],
+         "llm_verdict": "accept", "llm_confidence": 3, "llm_correct": True, "llm_coverage": None},
         {"case_id": "z3-1", "pr": 1, "title": None, "label": "buggy", "source": "reverted",
          "label_status": "confirmed", "status": "not started", "phase": None,
          "properties_completed": 0, "properties_total": None, "outcomes": {},
@@ -229,6 +284,12 @@ class ViewLogicTests(unittest.TestCase):
         self.assertEqual(self.view({"sort": "progress", "dir": 1}), ["z3-2", "z3-10", "z3-1"])
         self.assertEqual(self.view({"sort": "progress", "dir": -1}), ["z3-10", "z3-2", "z3-1"])
         self.assertEqual(self.view({"sort": "updated_at", "dir": -1}), ["z3-10", "z3-2", "z3-1"])
+
+    def test_llm_verdict_filters_sorts_and_searches(self):
+        self.assertEqual(self.view({"filters": {"llm_verdict": "reject"}}), ["z3-2"])
+        self.assertEqual(self.view({"filters": {"llm_verdict": "(none)"}}), ["z3-1"])
+        self.assertEqual(self.view({"sort": "llm_verdict", "dir": 1}), ["z3-10", "z3-2", "z3-1"])
+        self.assertEqual(self.view({"text": "llm:reject"}), ["z3-2"])
 
     def test_column_filters_and_search_combine(self):
         self.assertEqual(self.view({"filters": {"label": "buggy"}}), ["z3-2", "z3-1"])

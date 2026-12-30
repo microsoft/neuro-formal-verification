@@ -122,6 +122,8 @@ A read-only page that refreshes every 5 s. It shows:
 
 - dataset statistics;
 - per-case NFV and judge status (`running` → `evaluating` → `completed`);
+- per-case LLM merge verdict (accept/reject, ✓/✗ against the label, confidence, blocking issue) and
+  coverage (covered/partial/missed), sortable and filterable;
 - the diff and intent of each case and its evidence (from the dataset);
 - the NFV run artifacts of each case;
 - the results as charts.
