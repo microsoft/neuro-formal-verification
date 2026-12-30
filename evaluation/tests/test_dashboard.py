@@ -91,6 +91,12 @@ class StateTests(unittest.TestCase):
         for needle in (".s-evaluating", "judge_done", "merge verdict", "property coverage", "funnel"):
             self.assertIn(needle, dashboard.PAGE)
 
+    def test_results_are_visual_without_the_caveat_note(self):
+        self.assertNotIn("conditional MODEL refutations", dashboard.PAGE)
+        for needle in ("function confusionMatrix(", "function metricBar(", "function stackedBar(",
+                       "function funnelChart(", "function caseDots("):
+            self.assertIn(needle, dashboard.PAGE)
+
     def test_case_rows_link_pr_and_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             defect = {**buggy_case()["defect"], "evidence": [

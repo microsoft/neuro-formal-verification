@@ -299,9 +299,16 @@ five seconds while `run-plan.sh`, the judge and scoring run. It shows:
   blocks; other files as text, truncated at 2 MB. A selector switches between
   a case's runs (for example a failed attempt and its retry).
 - **LLM judge:** judged items and invalid answers of each of the three judges.
-- **Evaluation results:** the mechanical metrics of `score`, computed live
-  from the latest runs, the separate per-item LLM-judge columns, the
-  merge-verdict and property-coverage metrics, and the detection funnel.
+- **Evaluation results**, computed live from the latest runs, as visual panels:
+  *Should the PR be merged?* (merge-verdict confusion matrix and precision,
+  recall, F1, FP/FN-rate bars with 95% intervals as faint bands);
+  *Do NFV's properties catch the bug?* (covered / related only / missed,
+  completeness, property precision, clean-case correctness, and what NFV
+  concluded for the bug-catching properties); *Where is the bug lost?* (the
+  detection funnel and a per-case dot grid); *What did NFV conclude?* (property
+  outcomes, defect function inspected, refutation at the bug); and *Are the
+  individual findings sound?* (per-item judge). `score` writes the same numbers
+  as tables to `scores/scores.md`.
 
 The server only exposes `/`, `/api/state`, `/api/diff` (recorded cases and
 evidence only) and `/api/artifacts` / `/api/artifact` (regular files inside a

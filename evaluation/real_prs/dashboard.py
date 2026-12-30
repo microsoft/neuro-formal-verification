@@ -427,6 +427,32 @@ PAGE_TEMPLATE = """<!doctype html>
  .ps{display:inline-block;padding:0 6px;border-radius:10px;font-size:11px;font-weight:600;border:1px solid #d0d7de;background:#f6f8fa;margin-left:6px}
  .ps-refuted{background:#ffebe9;color:#a40e26;border-color:#ff8182} .ps-verified{background:#dafbe1;color:#116329;border-color:#4ac26b}
  .ps-resources-exhausted,.ps-in-progress{background:#fff8c5;color:#7d4e00;border-color:#d4a72c}
+ .panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px}
+ .panel{background:#fff;border:1px solid #d0d7de;border-radius:8px;padding:14px 18px}
+ .panel h3{margin:0;font-size:16px} .panel .sub{color:#656d76;font-size:12px;margin:2px 0 12px}
+ .panel h4{margin:14px 0 6px;font-size:13px;color:#424a53}
+ .mrow{display:grid;grid-template-columns:120px 1fr 52px;align-items:center;gap:8px;margin:5px 0;font-size:13px}
+ .track{position:relative;height:14px;background:#eaeef2;border-radius:7px;overflow:hidden}
+ .track .fill{position:absolute;left:0;top:0;bottom:0;border-radius:7px}
+ .track .ci{position:absolute;top:0;bottom:0;background:rgba(31,35,40,.13)}
+ .mval{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+ .stack{display:flex;height:22px;border-radius:6px;overflow:hidden;background:#eaeef2}
+ .stack span{display:block;height:100%}
+ .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:#424a53;margin-top:6px}
+ .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+ .cm{display:grid;grid-template-columns:70px 1fr 1fr;gap:6px;max-width:360px;font-size:12px}
+ .cm div{border-radius:6px;padding:8px;text-align:center}
+ .cm .h{color:#656d76;padding:2px;align-self:end} .cm .rh{color:#656d76;text-align:right;align-self:center;padding:2px}
+ .cm .good{background:#dafbe1;color:#116329} .cm .bad{background:#ffebe9;color:#a40e26}
+ .cm b{display:block;font-size:22px}
+ .frow{display:grid;grid-template-columns:200px 1fr 34px;align-items:center;gap:8px;margin:4px 0;font-size:13px}
+ .frow .fb{height:18px;background:#0969da;border-radius:4px;min-width:2px}
+ .dots{border-collapse:collapse;font-size:12px;margin-top:8px}
+ .dots th{font-weight:500;color:#656d76;padding:2px 6px;text-align:center;background:none;border:0}
+ .dots td{padding:2px 6px;text-align:center;border:0;background:none}
+ .dots td.c{text-align:left;font-weight:600}
+ .dot{display:inline-block;width:12px;height:12px;border-radius:50%}
+ .d-yes{background:#2da44e} .d-no{background:#cf222e} .d-na{background:#d0d7de} .d-part{background:#d4a72c}
  .bar{background:#eaeef2;border-radius:4px;height:10px;width:140px;overflow:hidden;display:inline-block;vertical-align:middle}
  .bar span{display:block;height:100%;background:#2da44e}
  .s-completed{color:#1a7f37;font-weight:600} .s-running{color:#9a6700;font-weight:600}
@@ -444,9 +470,7 @@ PAGE_TEMPLATE = """<!doctype html>
 <table id="cases-table"><thead id="cases-head"></thead><tbody id="cases"></tbody></table>
 <h2>LLM judge</h2><div class="cards" id="judge"></div>
 <h2>Evaluation results</h2>
-<p class="note">NFV refutations are conditional MODEL refutations; only reproduction on the real code confirms a bug.
-LLM-judge metrics are separate and never change the mechanical metrics.</p>
-<div id="results"></div>
+<div id="results" class="panels"></div>
 <div id="diff-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="diff-title">
  <div class="modal-box">
   <div class="modal-head"><b id="diff-title"></b><span class="spacer"></span>
@@ -625,6 +649,80 @@ function renderCases(rows){
   tr.appendChild(el('td',r.phase||'-')); const pr=el('td'); if(r.run_id) pr.appendChild(bar(r.properties_completed,r.properties_total)); else pr.textContent='-'; tr.appendChild(pr);
   tr.appendChild(el('td',kv(r.outcomes))); tr.appendChild(el('td',r.updated_at||'-')); tb.appendChild(tr);});
 }
+const C={green:'#2da44e',red:'#cf222e',amber:'#d4a72c',grey:'#8c959f',blue:'#0969da',purple:'#8250df'};
+function panel(parent,title,sub){const p=el('div',undefined,'panel'); p.appendChild(el('h3',title)); if(sub) p.appendChild(el('div',sub,'sub')); parent.appendChild(p); return p;}
+function pct(x){return x===null||x===undefined?'n/a':Math.round(100*x)+'%';}
+// One metric as a horizontal bar (0-1), with its 95% interval as a faint band.
+function metricBar(parent,label,value,ci,color,hint){const row=el('div',undefined,'mrow'); const name=el('span',label); if(hint) name.title=hint; row.appendChild(name);
+ const t=el('div',undefined,'track'); if(ci&&value!==null&&value!==undefined){const b=el('span',undefined,'ci'); b.style.left=(100*ci[0])+'%'; b.style.width=(100*(ci[1]-ci[0]))+'%'; t.appendChild(b);}
+ const f=el('span',undefined,'fill'); f.style.width=(value===null||value===undefined?0:100*value)+'%'; f.style.background=color||C.blue; t.appendChild(f); row.appendChild(t);
+ row.appendChild(el('span',pct(value),'mval')); if(ci&&value!==null&&value!==undefined) row.title='95% interval '+pct(ci[0])+' to '+pct(ci[1]); parent.appendChild(row);}
+// Proportions of a whole as one stacked bar with a legend.
+function stackedBar(parent,segments){const total=segments.reduce((a,x)=>a+(x.count||0),0); const bar=el('div',undefined,'stack');
+ segments.forEach(x=>{if(!x.count) return; const sp=el('span'); sp.style.width=(100*x.count/total)+'%'; sp.style.background=x.color; sp.title=x.label+': '+x.count; bar.appendChild(sp);});
+ parent.appendChild(bar); const lg=el('div',undefined,'legend');
+ segments.forEach(x=>{const it=el('span'); const sw=el('i'); sw.style.background=x.color; it.appendChild(sw); it.appendChild(document.createTextNode(x.label+' '+(x.count||0))); lg.appendChild(it);});
+ parent.appendChild(lg);}
+function confusionMatrix(parent,v){const g=el('div',undefined,'cm');
+ [['',''],['judge: reject','h'],['judge: accept','h']].forEach(([t,c])=>g.appendChild(el('div',t,c)));
+ const cell=(n,name,cls)=>{const d=el('div',undefined,cls); d.appendChild(el('b',n)); d.appendChild(el('span',name)); return d;};
+ g.appendChild(el('div','buggy PR','rh')); g.appendChild(cell(v.tp,'caught','good')); g.appendChild(cell(v.fn,'missed','bad'));
+ g.appendChild(el('div','clean PR','rh')); g.appendChild(cell(v.fp,'false alarm','bad')); g.appendChild(cell(v.tn,'correctly merged','good'));
+ parent.appendChild(g);}
+function funnelChart(parent,stages){const max=Math.max(1,...stages.map(x=>x[1]));
+ stages.forEach(([label,n])=>{const row=el('div',undefined,'frow'); row.appendChild(el('span',label)); const w=el('div'); const b=el('div',undefined,'fb'); b.style.width=(100*n/max)+'%'; w.appendChild(b); row.appendChild(w); row.appendChild(el('span',n,'mval')); parent.appendChild(row);});}
+function caseDots(parent,funnel){const t=el('table',undefined,'dots'); const h=el('tr');
+ ['','inspected','covered','refuted','confirmed','rejected'].forEach(x=>h.appendChild(el('th',x))); t.appendChild(h);
+ const dot=(x,title)=>{const td=el('td'); const d=el('span',undefined,'dot '+(x===null||x===undefined?'d-na':x==='partial'?'d-part':x?'d-yes':'d-no')); d.title=title; td.appendChild(d); return td;};
+ funnel.forEach(f=>{const tr=el('tr'); tr.appendChild(el('td',f.case_id,'c')); tr.appendChild(dot(f.inspected,'defect function inspected'));
+  tr.appendChild(dot(f.covered===null?null:f.covered==='covered'?true:f.covered==='partial'?'partial':false,'coverage: '+(f.covered||'n/a')));
+  tr.appendChild(dot(f.detecting_refuted,'detecting property refuted')); tr.appendChild(dot(f.confirmed,'confirmed by reproduction'));
+  tr.appendChild(dot(f.rejected,'merge verdict: '+(f.rejected===null?'n/a':f.rejected?'reject':'accept'))); t.appendChild(tr);});
+ parent.appendChild(t); const lg=el('div',undefined,'legend');
+ [['yes',C.green],['no',C.red],['partial',C.amber],['not judged',"#d0d7de"]].forEach(([l,c])=>{const it=el('span'); const sw=el('i'); sw.style.background=c; it.appendChild(sw); it.appendChild(document.createTextNode(l)); lg.appendChild(it);});
+ parent.appendChild(lg);}
+function renderResults(res,r){
+ const v=r.verdict_judge;
+ const a=panel(res,'Should the PR be merged?','LLM judge reading NFV\u2019s output (merge verdict) \u00b7 '+v.judged+' cases judged');
+ confusionMatrix(a,v); a.appendChild(el('h4','Detecting buggy PRs'));
+ metricBar(a,'Precision',v.precision,v.ci.precision,C.green,'rejected PRs that were buggy');
+ metricBar(a,'Recall',v.recall,v.ci.recall,C.green,'buggy PRs rejected');
+ metricBar(a,'F1',v.f1,null,C.green);
+ metricBar(a,'FP rate',v.fpr,v.ci.fpr,C.red,'clean PRs rejected (lower is better)');
+ metricBar(a,'FN rate',v.fnr,v.ci.fnr,C.red,'buggy PRs accepted (lower is better)');
+ if(v.tp) a.appendChild(el('div',v.right_reason+' of '+v.tp+' rejections point at the actual bug','sub'));
+ const c=r.coverage_judge;
+ const b=panel(res,'Do NFV\u2019s properties catch the bug?','LLM judge with the known bug (property coverage) \u00b7 '+c.buggy_judged+' buggy PRs judged');
+ stackedBar(b,[{label:'a property catches the bug',count:c.covered,color:C.green},{label:'related only',count:c.partial,color:C.amber},{label:'missed',count:c.missed,color:C.red}]);
+ b.appendChild(el('h4','Property set'));
+ metricBar(b,'Completeness',c.property_set_recall,c.ci.property_set_recall,C.green,'buggy PRs with a property that catches the bug');
+ metricBar(b,'Precision',c.property_precision_micro,c.ci.property_precision_micro,C.blue,'properties that catch the bug, of all properties on buggy PRs');
+ metricBar(b,'Clean: correct',c.specificity,c.ci.specificity,C.blue,'properties on clean PRs that hold on the real code');
+ if(c.detecting_properties){const n=c.detecting_properties, k=x=>Math.round((x||0)*n);
+  b.appendChild(el('h4','What NFV concluded for the '+n+' bug-catching propert'+(n===1?'y':'ies')));
+  const ref=k(c.conversion), ver=k(c.false_proof), exh=k(c.exhaustion);
+  stackedBar(b,[{label:'refuted (bug found)',count:ref,color:C.green},{label:'verified (model hid the bug)',count:ver,color:C.red},
+   {label:'inconclusive',count:exh,color:C.amber},{label:'other',count:Math.max(0,n-ref-ver-exh),color:C.grey}]);}
+ const fn=r.funnel||[]; const cnt=fx=>fn.filter(fx).length;
+ const d=panel(res,'Where is the bug lost?','Buggy PRs, from review to merge decision (funnel)');
+ funnelChart(d,[['buggy PRs',fn.length],['defect function inspected',cnt(f=>f.inspected)],['a property catches the bug',cnt(f=>f.covered==='covered')],
+  ['that property refuted',cnt(f=>f.detecting_refuted)],['refutation reproduced',cnt(f=>f.confirmed)],['PR rejected',cnt(f=>f.rejected)]]);
+ caseDots(d,fn);
+ const o=r.outcomes||{};
+ const e=panel(res,'What did NFV conclude?',r.cases.scored+' PRs reviewed \u00b7 '+Object.values(o).reduce((x,y)=>x+y,0)+' properties');
+ stackedBar(e,[{label:'verified',count:o['verified'],color:C.green},{label:'refuted',count:o['refuted'],color:C.red},
+  {label:'resources exhausted',count:o['resources exhausted'],color:C.amber},{label:'type-check/audit failure',count:o['type-check/audit failure'],color:C.grey}]);
+ e.appendChild(el('h4','Against the known bugs'));
+ metricBar(e,'Fn inspected',r.defect_function_inspected,null,C.blue,'buggy PRs where NFV inspected the defect function');
+ metricBar(e,'Refuted at bug',r.recall_location,null,C.green,'buggy PRs with a refutation at the defect location');
+ e.appendChild(el('div',r.refutations.total+' refutations \u00b7 '+r.clean_cases_with_refutation+' on clean PRs \u00b7 '+r.refutations.confirmed+' reproduced','sub'));
+ const pj=r.judge, m=pj.refutation_match||{}, pr=pj.property_relevance||{};
+ const g=panel(res,'Are the individual findings sound?','LLM judge per property and per refutation');
+ g.appendChild(el('h4','Refutations'));
+ stackedBar(g,[{label:'the known bug',count:m['same-defect'],color:C.green},{label:'another real bug',count:m['different-real'],color:C.blue},{label:'not a real bug',count:m['unrelated'],color:C.red}]);
+ g.appendChild(el('h4','Properties'));
+ stackedBar(g,[{label:'meaningful',count:pr['meaningful'],color:C.green},{label:'trivial',count:pr['trivial'],color:C.amber},{label:'off-intent',count:pr['off-intent'],color:C.red}]);
+}
 function render(s){
  LAST=s;
  document.getElementById('meta').textContent='Experiment: '+s.data_dir+' | updated '+s.generated_at+' | refreshes every 5 s';
@@ -643,37 +741,7 @@ function render(s){
  card(j,'coverage judged',s.judge.coverage.judged); card(j,'coverage invalid',s.judge.coverage.errors);
  const res=clear('results'); const r=s.results;
  if(!r){res.appendChild(el('p','No NFV runs yet.','muted')); return;}
- const f=r.refutations;
- table(res,[['Cases scored / not run',r.cases.scored+' / '+r.cases.not_run],['Outcomes',kv(r.outcomes)],
-  ['Refutations (confirmed / not reproduced / unconfirmed / unadjudicated)',f.confirmed+' / '+f.not_reproduced+' / '+f.unconfirmed+' / '+f.unadjudicated],
-  ['Confirmed precision (over adjudicated)',fmt(r.confirmed_precision)],['Recall: refutation at recorded defect',fmt(r.recall_location)],
-  ['Recall: confirmed refutation at recorded defect',fmt(r.recall_confirmed)],['Clean cases with any refutation',r.clean_cases_with_refutation],
-  ['Clean false alarms / confirmed new bugs',r.clean_false_alarms+' / '+r.clean_confirmed_new_bugs],['Defect function inspected',fmt(r.defect_function_inspected)],
-  ['Coverage gaps / infrastructure failures',r.coverage_gaps+' / '+r.infrastructure_failures],['Usage (nano AIU / input / output tokens)',r.usage.nano_aiu+' / '+r.usage.input_tokens+' / '+r.usage.output_tokens]]);
- res.appendChild(el('h2','LLM judge (separate)'));
- table(res,[['Judged items (current runs)',r.judge.judged_items],['Refutation match',kv(r.judge.refutation_match)],
-  ['Recall: judged same-defect',fmt(r.judge.recall_same_defect)],['Mean counterexample plausibility (1-5)',fmt(r.judge.mean_plausibility)],
-  ['Property relevance',kv(r.judge.property_relevance)]]);
- const v=r.verdict_judge, ci=(x,c)=>fmt(x)+(x!==null&&x!==undefined&&c?' ['+c[0].toFixed(2)+', '+c[1].toFixed(2)+']':'');
- res.appendChild(el('h2','LLM judge: merge verdict (NFV artifacts only)'));
- res.appendChild(el('p','Positive class = buggy (judge rejects). 95% Wilson intervals in brackets.','muted'));
- table(res,[['Judged / invalid / missing',v.judged+' / '+v.invalid+' / '+v.missing],['TP / FP / TN / FN',v.tp+' / '+v.fp+' / '+v.tn+' / '+v.fn],
-  ['Precision',ci(v.precision,v.ci.precision)],['Recall',ci(v.recall,v.ci.recall)],['FP rate',ci(v.fpr,v.ci.fpr)],
-  ['FN rate',ci(v.fnr,v.ci.fnr)],['F1',fmt(v.f1)],['Accuracy',fmt(v.accuracy)],['Rejections for the recorded defect',v.right_reason+' of '+v.tp]]);
- const c=r.coverage_judge;
- res.appendChild(el('h2','LLM judge: property coverage (ground truth, no NFV outcomes)'));
- table(res,[['Buggy cases judged / missing',c.buggy_judged+' / '+c.buggy_missing],['Covered / partial / missed',c.covered+' / '+c.partial+' / '+c.missed],
-  ['Property-set recall (completeness)',ci(c.property_set_recall,c.ci.property_set_recall)],['Relaxed recall (covered or partial)',fmt(c.relaxed_recall)],
-  ['Property precision (micro)',ci(c.property_precision_micro,c.ci.property_precision_micro)],['Property precision (macro)',fmt(c.property_precision_macro)],
-  ['Detecting properties',c.detecting_properties+' of '+c.buggy_properties],['Detection conversion (refuted)',fmt(c.conversion)],
-  ['False-proof rate (verified)',fmt(c.false_proof)],['Exhaustion rate',fmt(c.exhaustion)],
-  ['Clean-case property specificity',ci(c.specificity,c.ci.specificity)+' ('+c.clean_violated+' violated of '+c.clean_properties+')']]);
- res.appendChild(el('h2','Detection funnel (buggy cases)'));
- const yn=x=>x===null||x===undefined?'n/a':(x?'yes':'no'); const ft=el('table'); const fh=el('tr');
- ['Case','Defect fn inspected','Coverage','Detecting property refuted','Confirmed','Verdict'].forEach(h=>fh.appendChild(el('th',h))); ft.appendChild(fh);
- (r.funnel||[]).forEach(f=>{const tr=el('tr'); [f.case_id,yn(f.inspected),f.covered||'n/a',yn(f.detecting_refuted),yn(f.confirmed),
-  f.rejected===null||f.rejected===undefined?'n/a':(f.rejected?'reject':'accept')].forEach(x=>tr.appendChild(el('td',x))); ft.appendChild(tr);});
- res.appendChild(ft);
+ renderResults(res,r);
  (r.errors||[]).forEach(m=>res.appendChild(el('div',m,'err')));
 }
 async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'}); render(await r.json());}
