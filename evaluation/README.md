@@ -30,7 +30,10 @@ repository**. This package holds only the tooling.
   cases/<id>/reproduction.json  human-filled reproduction results (optional)
   runs/<id>/<run-id>/        NFV local review runs (`nfv-workflow local --runs-dir`)
   run-plan.sh                generated NFV commands, reviewed and run by hand
-  judge/judgments.jsonl      LLM-judge rows (append-only; latest row per item counts)
+  judge/judgments.jsonl      per-item LLM-judge rows (append-only; latest row per item counts)
+  judge/verdicts.jsonl       merge-verdict judge rows (one per case run)
+  judge/coverage.jsonl       property-coverage judge rows (one per case run)
+  judge/evaluate.log         output of `evaluate`
   judge/human-labels.jsonl   blind human labels for a sample of judged items
   scores/scores.{json,md}    combined report
 ```
@@ -183,6 +186,72 @@ failure narrative (`explanation`, `presentation`) is withheld.** The judge
 model must differ from the reviewer model unless `--allow-same-model` is given.
 Rows record the model, rubric version and prompt hash.
 
+### Merge-verdict judge (NFV artifacts only)
+
+Should the change be merged? The judge sees **only the NFV run's artifacts**:
+the prompt lists every file of the run (path and size) and includes
+`evidence/comment.md` and `evidence/report.json`; any other artifact (captured
+sources and intent in `bundle.json`, extraction, proposals, per-property Dafny
+models, verifier output, transcripts, logs) is read through three read-only
+tools, `list_artifacts`, `read_artifact` (40 KB pages by byte offset) and
+`search_artifacts` (literal, case-insensitive). Built-in tools are excluded, so
+nothing outside the run directory is reachable, and the prompt contains no case
+ID, PR number, label, recorded defect or fix evidence. The full artifacts of a
+run (about 4 MB) exceed a model's context, so the judge has access to all of
+them and decides what to read; each row records `artifact_coverage` (files and
+unique bytes read, tool calls). The answer is `decision` (`accept` / `reject`,
+reject meaning a likely functional defect or performance regression),
+`confidence` 1-5, a `blocking_issue` (`description`, optional `property_id`,
+`path`, `lines`) when rejecting, and a cited `reason`.
+
+Metrics treat buggy as the positive class (judge rejects): precision, recall,
+FP rate (clean changes rejected), FN rate (buggy changes accepted) and F1, with
+95% Wilson intervals, plus accuracy and the number of rejections whose blocking
+issue sits on the recorded defect (same path, and overlapping lines or naming
+the defect function). Cases without a valid verdict are reported as invalid or
+missing, not counted.
+
+### Property-coverage judge (ground truth, no NFV outcomes)
+
+Do NFV's properties capture the defect? The judge sees the intent, the
+reviewed diff, the ground truth (recorded defect, its fix/revert diff and head
+excerpt) and every property with its formal clauses and head-source excerpt,
+but **no proof or refutation outcome**. For a buggy case it labels each
+property `detects` (violated on the real head code because of the defect),
+`related` (about the defective behaviour but would still hold) or `unrelated`,
+and the set `covered` / `partial` / `missed` (checked for consistency) with the
+`missing_property` that would have exposed the defect. For a clean case it
+labels each property `holds`, `violated` or `unclear` on the real code.
+
+| Metric | Definition |
+|---|---|
+| Property-set recall (completeness) | buggy cases with a `detects` property / judged buggy cases |
+| Relaxed recall | buggy cases `covered` or `partial` / judged buggy cases |
+| Property precision | `detects` properties / properties of judged buggy cases (micro); per-case mean (macro) |
+| Detection conversion | `detects` properties NFV refuted / `detects` properties |
+| False-proof rate | `detects` properties NFV verified (the model hid the defect) / `detects` properties |
+| Exhaustion rate | `detects` properties with resources exhausted / `detects` properties |
+| Clean-case specificity | `holds` properties / properties of judged clean cases |
+
+The **detection funnel** lists, per buggy case: defect function inspected →
+coverage → a detecting property refuted → refutation confirmed by reproduction
+→ merge verdict. It shows where detection is lost; the merge verdict cannot be
+expected to reject a change whose defect no property covers.
+
+### Judging as runs complete
+
+```bash
+python -m evaluation.real_prs evaluate --data <data> --model <judge-model> [--once] [--parallel 4]
+```
+
+watches the experiment directory and, as soon as a case's latest NFV run has
+completed, runs all three judges for it (per-item, merge verdict, property
+coverage; billable). It stops when no NFV run is active and nothing is left to
+judge; `--once` judges what is pending and exits. Each case run is attempted at
+most once per invocation, so an answer that stays invalid after its one retry
+is reported rather than re-billed; rerun `evaluate` to retry it. Run with
+`env -u COPILOT_CLI_PATH` like the other judge commands.
+
 Calibrate against people:
 
 ```bash
@@ -205,7 +274,10 @@ five seconds while `run-plan.sh`, the judge and scoring run. It shows:
 
 - **Dataset:** active, buggy and clean cases, `label:inferred`, `label:confirmed` and `label:rejected` counts,
   sources, mined-candidate counts and invalid case files.
-- **NFV progress:** per-case run status and phase, and a properties
+- **NFV progress:** per-case status (`running` while NFV works,
+  `evaluating` once the NFV run has completed but not every LLM-judge item for
+  it has a valid verdict, then `completed`; with `LLM judge done / expected`),
+  phase, and a properties
   progress bar from `property_completed` events in `worker.log` /
   `launcher.log` (falling back to `report.json`), with outcomes so far and
   failure diagnostics.
@@ -226,9 +298,10 @@ five seconds while `run-plan.sh`, the judge and scoring run. It shows:
   as a collapsible tree with multi-line strings (such as Dafny models) as
   blocks; other files as text, truncated at 2 MB. A selector switches between
   a case's runs (for example a failed attempt and its retry).
-- **LLM judge:** judged items and invalid answers.
+- **LLM judge:** judged items and invalid answers of each of the three judges.
 - **Evaluation results:** the mechanical metrics of `score`, computed live
-  from the latest runs, and the separate LLM-judge columns.
+  from the latest runs, the separate per-item LLM-judge columns, the
+  merge-verdict and property-coverage metrics, and the detection funnel.
 
 The server only exposes `/`, `/api/state`, `/api/diff` (recorded cases and
 evidence only) and `/api/artifacts` / `/api/artifact` (regular files inside a

@@ -21,7 +21,6 @@ else is served, nothing is written, and no NFV or judge work runs.
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 from collections import Counter
@@ -30,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 
-from . import schema, scoring
+from . import artifacts, pipeline, schema, scoring
 
 LOG_NAMES = ("worker.log", "launcher.log")
 
@@ -157,20 +156,6 @@ def _run_dirs(data_dir: Path, case_id) -> list:
     return runs
 
 
-def _run_files(run_dir: Path) -> list:
-    """Regular files inside the run directory; symlinks are never followed or listed."""
-    files, pending = [], [run_dir]
-    while pending:
-        for entry in sorted(pending.pop().iterdir()):
-            if entry.is_symlink():
-                continue
-            if entry.is_dir():
-                pending.append(entry)
-            elif entry.is_file():
-                files.append({"path": entry.relative_to(run_dir).as_posix(), "size": entry.stat().st_size})
-    return sorted(files, key=lambda f: f["path"])
-
-
 def _select_run(data_dir: Path, case_id, run_id):
     runs = _run_dirs(data_dir, case_id)
     if run_id is None:
@@ -204,7 +189,7 @@ def run_artifacts(data_dir, case_id, run_id=None) -> dict:
                           for p in json.loads(report.read_text(encoding="utf-8")).get("properties", [])]
         except (OSError, ValueError):
             properties = []  # report.json is rewritten while a run is in progress
-    return {"case_id": case_id, "run_id": run_dir.name, "runs": listed, "files": _run_files(run_dir),
+    return {"case_id": case_id, "run_id": run_dir.name, "runs": listed, "files": artifacts.run_files(run_dir),
             "properties": properties}
 
 
@@ -217,17 +202,14 @@ def read_artifact(data_dir, case_id, run_id, path, *, limit=ARTIFACT_LIMIT) -> d
     if not isinstance(run_id, str):
         raise KeyError("a run ID is required")
     _, run_dir = _select_run(data_dir, case_id, run_id)
-    if path not in {f["path"] for f in _run_files(run_dir)}:
+    if path not in {f["path"] for f in artifacts.run_files(run_dir)}:
         raise KeyError(f"unknown artifact {path!r}")
-    descriptor = os.open(run_dir / path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    with os.fdopen(descriptor, "rb") as handle:
-        size = os.fstat(handle.fileno()).st_size
-        data = handle.read(limit + 1)
+    data, size = artifacts.read_bytes(run_dir, path, 0, limit + 1)
     return {"case_id": case_id, "run_id": run_id, "path": path, "size": size,
             "text": data[:limit].decode("utf-8", errors="replace"), "truncated": len(data) > limit}
 
 
-def _case_row(case, data_dir: Path) -> dict:
+def _case_row(case, data_dir: Path, judge_rows=None) -> dict:
     repo = case["repository"]
     evidence = [{"kind": e["kind"], "ref": e["ref"], "url": _github_url(repo, e["ref"])}
                 for e in (case.get("defect") or {}).get("evidence", [])]
@@ -237,7 +219,8 @@ def _case_row(case, data_dir: Path) -> dict:
            "evidence": evidence,
            "title": (case.get("provenance") or {}).get("title"),
            "run_id": None, "status": "not started", "phase": None, "updated_at": None,
-           "properties_completed": 0, "properties_total": None, "outcomes": {}, "diagnostic": None}
+           "properties_completed": 0, "properties_total": None, "outcomes": {}, "diagnostic": None,
+           "nfv_status": None, "judge_done": 0, "judge_expected": None, "judge_invalid": 0}
     run_dir = scoring.latest_run(data_dir / "runs" / case["id"])
     if run_dir is None:
         return row
@@ -252,6 +235,16 @@ def _case_row(case, data_dir: Path) -> dict:
         row["properties_completed"], row["properties_total"] = progress
     elif row["status"] == "completed":
         row["properties_total"] = row["properties_completed"]
+    row["nfv_status"] = row["status"]
+    if row["status"] == "completed":
+        # A finished NFV run is still being evaluated until every LLM-judge item has a valid verdict.
+        progress = pipeline.judge_progress(data_dir, case, run, judge_rows)
+        row.update(judge_done=progress["done"], judge_expected=progress["expected"],
+                   judge_invalid=progress["invalid"])
+        if progress["done"] < progress["expected"]:
+            row["status"] = "evaluating"
+            if progress["invalid"]:
+                row["diagnostic"] = f"LLM judge: {progress['invalid']} invalid answer(s); rerun evaluate"
     return row
 
 
@@ -280,9 +273,10 @@ def collect_state(data_dir) -> dict:
         dataset["candidates"] = {"pull_requests": mined.get("pull_requests"),
                                  "since": mined.get("since"), "eligible_by_kind": dict(eligible)}
 
-    rows = [_case_row(case, data_dir) for _, case in cases]
+    judge_rows = pipeline.latest_judge_rows(data_dir)
+    rows = [_case_row(case, data_dir, judge_rows) for _, case in cases]
     # Rejected cases stay visible with their badge but are not tracked or scored.
-    listed = rows + [{**_case_row(case, data_dir), "status": "rejected", "phase": None}
+    listed = rows + [{**_case_row(case, data_dir, judge_rows), "status": "rejected", "phase": None}
                      for _, case in rejected]
     nfv = {"summary": dict(Counter(row["status"] for row in rows)),
            "cases": sorted(listed, key=lambda row: row["case_id"]),
@@ -290,8 +284,14 @@ def collect_state(data_dir) -> dict:
                           "total": sum(row["properties_total"] or 0 for row in rows)}}
 
     judgments = scoring.read_judgments(data_dir / "judge" / "judgments.jsonl")
+    verdicts = scoring.read_judgments(data_dir / "judge" / "verdicts.jsonl")
+    coverage = scoring.read_judgments(data_dir / "judge" / "coverage.jsonl")
     judge = {"items": len(judgments), "judged": sum(bool(j.get("verdict")) for j in judgments),
-             "errors": sum(not j.get("verdict") for j in judgments)}
+             "errors": sum(not j.get("verdict") for j in judgments),
+             "verdicts": {"judged": sum(bool(j.get("verdict")) for j in verdicts),
+                          "errors": sum(not j.get("verdict") for j in verdicts)},
+             "coverage": {"judged": sum(bool(j.get("verdict")) for j in coverage),
+                          "errors": sum(not j.get("verdict") for j in coverage)}}
 
     results, result_errors = None, []
     if any(row["run_id"] for row in rows):
@@ -307,7 +307,7 @@ def collect_state(data_dir) -> dict:
             except (ValueError, OSError) as exc:
                 result_errors.append(f"{case['id']}: {exc}")
                 scores.append(scoring.score_case(case, None))
-        results = scoring.aggregate(scores, judgments)
+        results = scoring.aggregate(scores, judgments, verdicts, coverage)
         results["errors"] = result_errors
 
     return {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -430,6 +430,7 @@ PAGE_TEMPLATE = """<!doctype html>
  .bar{background:#eaeef2;border-radius:4px;height:10px;width:140px;overflow:hidden;display:inline-block;vertical-align:middle}
  .bar span{display:block;height:100%;background:#2da44e}
  .s-completed{color:#1a7f37;font-weight:600} .s-running{color:#9a6700;font-weight:600}
+ .s-evaluating{color:#8250df;font-weight:600}
  .s-failed,.s-cancelled{color:#cf222e;font-weight:600} .s-not-started{color:#656d76}
  .note{background:#fff8c5;border:1px solid #d4a72c;border-radius:6px;padding:8px 12px;font-size:13px}
  .err{color:#cf222e;font-size:13px}
@@ -616,7 +617,9 @@ function renderCases(rows){
   if(r.pr_url){const d=el('div'); d.appendChild(el('span','reviewed: ')); d.appendChild(link('PR #'+r.pr,r.pr_url)); d.appendChild(diffButton(r.case_id,null,'reviewed change')); pc.appendChild(d);} else pc.appendChild(el('div','-'));
   (r.evidence||[]).forEach(e=>{const d=el('div',undefined,'muted'); d.appendChild(el('span',e.kind.replace(/-/g,' ')+': ')); d.appendChild(link(e.url&&e.ref.length===40?e.ref.slice(0,10):e.ref,e.url)); if(e.url) d.appendChild(diffButton(r.case_id,e.ref,e.kind)); pc.appendChild(d);});
   tr.appendChild(pc); tr.appendChild(el('td',r.label)); tr.appendChild(el('td',r.source));
-  const st=el('td',r.status,'s-'+r.status.replace(' ','-')); if(r.run_id){const b=el('button','artifacts','mini'); b.type='button'; b.title='View NFV artifacts';
+  const st=el('td',r.status,'s-'+r.status.replace(' ','-'));
+  if(r.judge_expected) st.appendChild(el('div','LLM judge '+r.judge_done+' / '+r.judge_expected,'muted'));
+  if(r.run_id){const b=el('button','artifacts','mini'); b.type='button'; b.title='View NFV artifacts';
    b.addEventListener('click',()=>openArtifacts(r.case_id,null,b)); st.appendChild(b);}
   if(r.diagnostic) st.appendChild(el('div',r.diagnostic,'err')); tr.appendChild(st);
   tr.appendChild(el('td',r.phase||'-')); const pr=el('td'); if(r.run_id) pr.appendChild(bar(r.properties_completed,r.properties_total)); else pr.textContent='-'; tr.appendChild(pr);
@@ -633,9 +636,11 @@ function render(s){
  d.invalid.forEach(m=>dx.appendChild(el('div','Invalid case: '+m,'err')));
  const n=s.nfv, ns=clear('nfv-summary');
  const p=el('div',undefined,'card'); p.appendChild(el('b',n.properties.completed+' / '+n.properties.total)); p.appendChild(el('span','properties analysed')); ns.appendChild(p);
- ['not started','running','completed','skipped','failed','cancelled'].forEach(k=>{if(n.summary[k]) card(ns,k,n.summary[k]);});
+ ['not started','running','evaluating','completed','skipped','failed','cancelled'].forEach(k=>{if(n.summary[k]) card(ns,k,n.summary[k]);});
  renderCases(n.cases);
- const j=clear('judge'); card(j,'items',s.judge.items); card(j,'judged',s.judge.judged); card(j,'invalid answers',s.judge.errors);
+ const j=clear('judge'); card(j,'per-item judged',s.judge.judged+' / '+s.judge.items); card(j,'per-item invalid',s.judge.errors);
+ card(j,'merge verdicts',s.judge.verdicts.judged); card(j,'verdict invalid',s.judge.verdicts.errors);
+ card(j,'coverage judged',s.judge.coverage.judged); card(j,'coverage invalid',s.judge.coverage.errors);
  const res=clear('results'); const r=s.results;
  if(!r){res.appendChild(el('p','No NFV runs yet.','muted')); return;}
  const f=r.refutations;
@@ -649,6 +654,26 @@ function render(s){
  table(res,[['Judged items (current runs)',r.judge.judged_items],['Refutation match',kv(r.judge.refutation_match)],
   ['Recall: judged same-defect',fmt(r.judge.recall_same_defect)],['Mean counterexample plausibility (1-5)',fmt(r.judge.mean_plausibility)],
   ['Property relevance',kv(r.judge.property_relevance)]]);
+ const v=r.verdict_judge, ci=(x,c)=>fmt(x)+(x!==null&&x!==undefined&&c?' ['+c[0].toFixed(2)+', '+c[1].toFixed(2)+']':'');
+ res.appendChild(el('h2','LLM judge: merge verdict (NFV artifacts only)'));
+ res.appendChild(el('p','Positive class = buggy (judge rejects). 95% Wilson intervals in brackets.','muted'));
+ table(res,[['Judged / invalid / missing',v.judged+' / '+v.invalid+' / '+v.missing],['TP / FP / TN / FN',v.tp+' / '+v.fp+' / '+v.tn+' / '+v.fn],
+  ['Precision',ci(v.precision,v.ci.precision)],['Recall',ci(v.recall,v.ci.recall)],['FP rate',ci(v.fpr,v.ci.fpr)],
+  ['FN rate',ci(v.fnr,v.ci.fnr)],['F1',fmt(v.f1)],['Accuracy',fmt(v.accuracy)],['Rejections for the recorded defect',v.right_reason+' of '+v.tp]]);
+ const c=r.coverage_judge;
+ res.appendChild(el('h2','LLM judge: property coverage (ground truth, no NFV outcomes)'));
+ table(res,[['Buggy cases judged / missing',c.buggy_judged+' / '+c.buggy_missing],['Covered / partial / missed',c.covered+' / '+c.partial+' / '+c.missed],
+  ['Property-set recall (completeness)',ci(c.property_set_recall,c.ci.property_set_recall)],['Relaxed recall (covered or partial)',fmt(c.relaxed_recall)],
+  ['Property precision (micro)',ci(c.property_precision_micro,c.ci.property_precision_micro)],['Property precision (macro)',fmt(c.property_precision_macro)],
+  ['Detecting properties',c.detecting_properties+' of '+c.buggy_properties],['Detection conversion (refuted)',fmt(c.conversion)],
+  ['False-proof rate (verified)',fmt(c.false_proof)],['Exhaustion rate',fmt(c.exhaustion)],
+  ['Clean-case property specificity',ci(c.specificity,c.ci.specificity)+' ('+c.clean_violated+' violated of '+c.clean_properties+')']]);
+ res.appendChild(el('h2','Detection funnel (buggy cases)'));
+ const yn=x=>x===null||x===undefined?'n/a':(x?'yes':'no'); const ft=el('table'); const fh=el('tr');
+ ['Case','Defect fn inspected','Coverage','Detecting property refuted','Confirmed','Verdict'].forEach(h=>fh.appendChild(el('th',h))); ft.appendChild(fh);
+ (r.funnel||[]).forEach(f=>{const tr=el('tr'); [f.case_id,yn(f.inspected),f.covered||'n/a',yn(f.detecting_refuted),yn(f.confirmed),
+  f.rejected===null||f.rejected===undefined?'n/a':(f.rejected?'reject':'accept')].forEach(x=>tr.appendChild(el('td',x))); ft.appendChild(tr);});
+ res.appendChild(ft);
  (r.errors||[]).forEach(m=>res.appendChild(el('div',m,'err')));
 }
 async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'}); render(await r.json());}

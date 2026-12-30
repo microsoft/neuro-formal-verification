@@ -16,7 +16,7 @@ import stat
 import sys
 from pathlib import Path
 
-from . import dashboard, judge, miner, runner, schema, scoring
+from . import artifacts, dashboard, holistic, judge, miner, pipeline, runner, schema, scoring
 
 SMOKE_ITEM = {
     "kind": "refutation", "case_id": "smoke", "run_id": "smoke", "property_id": "P1",
@@ -140,9 +140,9 @@ def _excerpt(clone, head):
     return read
 
 
-async def _with_chat(model, work):
+async def _with_chat(model, work, concurrency=1):
     from nfv.shared.copilot_client import CopilotChat
-    async with CopilotChat(model=model, concurrency=1) as chat:
+    async with CopilotChat(model=model, concurrency=concurrency) as chat:
         return await work(chat)
 
 
@@ -167,6 +167,83 @@ def cmd_judge(args):
     rows = asyncio.run(_with_chat(args.model, lambda chat: judge.run_judge(
         items, chat, model=args.model, out=out, timeout=args.timeout)))
     print(f"judged {len(rows)} new items ({sum(r['verdict'] is None for r in rows)} invalid); wrote {out}")
+
+
+def _diff_text(data, case, ref, clone):
+    try:
+        return dashboard.case_diff(data, case["id"], ref, clone=clone)["diff"]
+    except (KeyError, LookupError):
+        return None
+
+
+def make_case_judge(data, chat, args, judged=None):
+    """All LLM-judge work for one case's completed run: per-item, merge verdict and coverage.
+
+    Appends the IDs of cases actually judged to `judged`.
+    """
+    clone = Path(args.clone).expanduser().resolve() if args.clone else None
+    out = data / "judge"
+
+    async def judge_case(case, run_dir):
+        if args.cases and case["id"] not in args.cases:
+            return
+        if judged is not None:
+            judged.append(case["id"])
+        run = scoring.load_run(run_dir)
+        judge.check_independence(args.model, {run["model"]}, args.allow_same_model)
+        intent = schema.read_intent(data / "cases" / case["id"], case)
+        source = clone or data / case["repository"].split("/")[1]
+        excerpt = _excerpt(source, case["head_sha"]) if source.is_dir() else None
+        expected = set(pipeline.expected_item_ids(case, run))
+
+        reader = artifacts.ArtifactReader(run_dir)
+        verdict = holistic.verdict_item(case, run_dir)
+        verdict["prompt"] = holistic.verdict_prompt(reader)
+
+        async def ask_verdict(item, prompt):
+            response = await holistic.ask_with_tools(chat, holistic.VERDICT_SYSTEM, prompt, reader.sdk_tools(),
+                                                     timeout=args.verdict_timeout)
+            response.extra = {"artifact_coverage": reader.coverage()}
+            return response
+
+        async def ask_plain(item, prompt):
+            return await chat.ask(holistic.COVERAGE_SYSTEM, prompt, timeout=args.timeout)
+
+        evidence = (case.get("defect") or {}).get("evidence") or []
+        fix = _diff_text(data, case, evidence[0]["ref"], clone) if case["label"] == "buggy" and evidence else None
+        coverage = holistic.coverage_item(case, intent, run, change_diff=_diff_text(data, case, None, clone),
+                                          fix_diff=fix, excerpt=excerpt)
+        work = [judge.run_judge(judge.build_items(case, intent, run, excerpt), chat, model=args.model,
+                                out=out / "judgments.jsonl", timeout=args.timeout),
+                holistic.run_items([verdict], ask_verdict, model=args.model, out=out / "verdicts.jsonl",
+                                   system=holistic.VERDICT_SYSTEM,
+                                   parse=lambda item, text: holistic.parse_decision(text))]
+        if coverage["item_id"] in expected:
+            work.append(holistic.run_items(
+                [coverage], ask_plain, model=args.model, out=out / "coverage.jsonl", system=holistic.COVERAGE_SYSTEM,
+                parse=lambda item, text: holistic.parse_coverage(text, item["label"], item["property_ids"])))
+        await asyncio.gather(*work)
+        progress = pipeline.judge_progress(data, case, run)
+        print(f"{case['id']}: LLM judge {progress['done']}/{progress['expected']} "
+              f"({progress['invalid']} invalid)", flush=True)
+
+    return judge_case
+
+
+def cmd_evaluate(args):
+    data = _data(args)
+
+    judged = []
+
+    async def work(chat):
+        judge_case = make_case_judge(data, chat, args, judged)
+        if args.once:
+            await pipeline.evaluate_once(data, judge_case, parallel=args.parallel)
+        else:
+            await pipeline.watch(data, judge_case, args.interval, parallel=args.parallel)
+
+    asyncio.run(_with_chat(args.model, work, concurrency=args.parallel * 2))
+    print(f"evaluated {len(judged)} case run(s); scores: python -m evaluation.real_prs score --data {data}")
 
 
 def cmd_judge_smoke(args):
@@ -250,6 +327,19 @@ def main(argv=None):
             p.add_argument("--clone", help="Local clone for head-side source excerpts")
             p.add_argument("--cases", nargs="*")
             p.add_argument("--allow-same-model", action="store_true")
+    p = command("evaluate", cmd_evaluate,
+                "LLM-judge each case as soon as its NFV run completes: per-item, merge verdict and "
+                "property coverage (billable)")
+    p.add_argument("--model", required=True, help="Judge model; should differ from the reviewer's")
+    p.add_argument("--clone", help="Local clone for source excerpts and diffs (default: <data>/<repository name>)")
+    p.add_argument("--cases", nargs="*")
+    p.add_argument("--once", action="store_true", help="Judge what is pending now, then exit (default: watch)")
+    p.add_argument("--interval", type=float, default=30.0, help="Watch polling interval in seconds")
+    p.add_argument("--parallel", type=int, default=4, help="Cases judged concurrently")
+    p.add_argument("--timeout", type=float, default=300.0, help="Per-answer timeout (seconds)")
+    p.add_argument("--verdict-timeout", type=float, default=1200.0,
+                   help="Timeout for one agentic merge-verdict session (seconds)")
+    p.add_argument("--allow-same-model", action="store_true")
     p = command("human-sample", cmd_human_sample, "Sample judged items for blind human labelling")
     p.add_argument("--fraction", type=float, default=0.3)
     p.add_argument("--seed", type=int, default=0)

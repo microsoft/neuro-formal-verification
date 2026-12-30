@@ -161,3 +161,112 @@ class ScoreAllTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def verdict_row(case_id, decision, run_id="1" * 32, blocking=None, error=None):
+    verdict = None if error else {"decision": decision, "confidence": 3, "reason": "r",
+                                  "blocking_issue": blocking if decision == "reject" else None}
+    return {"item_id": f"{case_id}/{run_id}/verdict", "case_id": case_id, "run_id": run_id,
+            "kind": "verdict", "verdict": verdict, **({"error": error} if error else {})}
+
+
+def coverage_row(case_id, labels, coverage=None, run_id="1" * 32):
+    verdict = {"properties": [{"id": k, "label": v, "reason": "r"} for k, v in labels.items()], "reason": "r"}
+    if coverage:
+        verdict.update(coverage=coverage, missing_property=None if coverage == "covered" else "x")
+    return {"item_id": f"{case_id}/{run_id}/coverage", "case_id": case_id, "run_id": run_id,
+            "kind": "coverage", "verdict": verdict}
+
+
+class JudgeMetricTests(unittest.TestCase):
+    def scores(self, tmp):
+        out = []
+        for case, props in ((buggy_case("b1"), [prop("P1", "refuted"), prop("P2", "verified")]),
+                            (buggy_case("b2"), [prop("P1", "verified")]),
+                            (buggy_case("b3"), [prop("P1", "resources exhausted")]),
+                            (clean_case("c1"), [prop("P1", "verified"), prop("P2", "verified")]),
+                            (clean_case("c2"), [prop("P1", "refuted")])):
+            run = scoring.load_run(write_run(Path(tmp) / case["id"], "1" * 32, properties=props))
+            out.append(scoring.score_case(case, run))
+        return out
+
+    def test_wilson_interval(self):
+        low, high = scoring.wilson(8, 10)
+        self.assertAlmostEqual(low, 0.4902, places=3)
+        self.assertAlmostEqual(high, 0.9433, places=3)
+        self.assertIsNone(scoring.wilson(0, 0))
+
+    def test_score_case_exposes_property_status_and_defect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b1 = self.scores(tmp)[0]
+        self.assertEqual(b1["property_status"], {"P1": "refuted", "P2": "verified"})
+        self.assertEqual(b1["defect"]["function"], "get_bound")
+
+    def test_verdict_confusion_matrix_metrics(self):
+        hit = {"property_id": "P1", "path": "src/math/lp/lar_solver.cpp", "lines": [125, 125],
+               "description": "x"}
+        with tempfile.TemporaryDirectory() as tmp:
+            scores = self.scores(tmp)
+        rows = [verdict_row("b1", "reject", blocking=hit), verdict_row("b2", "accept"),
+                verdict_row("b3", "reject", blocking={**hit, "path": "src/other.cpp"}),
+                verdict_row("c1", "accept"), verdict_row("c2", "reject", blocking=hit),
+                verdict_row("b1", "accept", run_id="9" * 32)]   # stale run: ignored
+        m = scoring.verdict_metrics(scores, rows)
+        self.assertEqual((m["tp"], m["fp"], m["tn"], m["fn"]), (2, 1, 1, 1))
+        self.assertAlmostEqual(m["precision"], 2 / 3)
+        self.assertAlmostEqual(m["recall"], 2 / 3)
+        self.assertAlmostEqual(m["fpr"], 1 / 2)
+        self.assertAlmostEqual(m["fnr"], 1 / 3)
+        self.assertAlmostEqual(m["f1"], 2 / 3)
+        self.assertAlmostEqual(m["accuracy"], 3 / 5)
+        self.assertEqual(m["right_reason"], 1)
+        self.assertEqual((m["judged"], m["invalid"], m["missing"]), (5, 0, 0))
+        self.assertEqual(set(m["ci"]), {"precision", "recall", "fpr", "fnr"})
+
+    def test_invalid_and_missing_verdicts_are_reported_not_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scores = self.scores(tmp)
+        m = scoring.verdict_metrics(scores, [verdict_row("b1", None, error="bad"), verdict_row("c1", "accept")])
+        self.assertEqual((m["judged"], m["invalid"], m["missing"]), (1, 1, 3))
+        self.assertEqual((m["tn"], m["tp"]), (1, 0))
+        self.assertIsNone(m["precision"])
+
+    def test_coverage_metrics_and_funnel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scores = self.scores(tmp)
+        rows = [coverage_row("b1", {"P1": "detects", "P2": "related"}, "covered"),
+                coverage_row("b2", {"P1": "detects"}, "covered"),
+                coverage_row("b3", {"P1": "related"}, "partial"),
+                coverage_row("c1", {"P1": "holds", "P2": "violated"}),
+                coverage_row("c2", {"P1": "holds"})]
+        verdicts = [verdict_row("b1", "reject", blocking={"description": "x"}), verdict_row("b2", "accept")]
+        m = scoring.coverage_metrics(scores, rows)
+        self.assertEqual(m["buggy_judged"], 3)
+        self.assertAlmostEqual(m["property_set_recall"], 2 / 3)
+        self.assertAlmostEqual(m["relaxed_recall"], 1.0)
+        self.assertAlmostEqual(m["property_precision_micro"], 2 / 4)
+        self.assertAlmostEqual(m["property_precision_macro"], (1 / 2 + 1 + 0) / 3)
+        self.assertEqual(m["detecting_properties"], 2)
+        self.assertAlmostEqual(m["conversion"], 1 / 2)     # b1/P1 refuted
+        self.assertAlmostEqual(m["false_proof"], 1 / 2)    # b2/P1 verified
+        self.assertAlmostEqual(m["exhaustion"], 0.0)
+        self.assertEqual(m["clean_properties"], 3)
+        self.assertAlmostEqual(m["specificity"], 2 / 3)
+        funnel = {f["case_id"]: f for f in scoring.funnel(scores, rows, verdicts)}
+        self.assertEqual(funnel["b1"], {"case_id": "b1", "inspected": True, "covered": "covered",
+                                        "detecting_refuted": True, "confirmed": False, "rejected": True})
+        self.assertEqual(funnel["b2"]["rejected"], False)
+        self.assertIsNone(funnel["b3"]["rejected"])
+        self.assertNotIn("c1", funnel)
+
+    def test_markdown_reports_both_holistic_judges_and_funnel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scores = self.scores(tmp)
+        summary = scoring.aggregate(scores, (), [verdict_row("b1", "reject", blocking={"description": "x"})],
+                                    [coverage_row("b1", {"P1": "detects", "P2": "related"}, "covered")])
+        text = scoring.render_markdown(summary, scores)
+        for needle in ("## LLM judge: merge verdict", "| Precision |", "| FP rate |", "| FN rate |", "| F1 |",
+                       "## LLM judge: property coverage", "| Property-set recall (completeness) |",
+                       "| Property precision (micro) |", "| False-proof rate |", "## Detection funnel",
+                       "| b1 | yes | covered | yes | no | reject |"):
+            self.assertIn(needle, text)

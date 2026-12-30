@@ -49,16 +49,47 @@ class StateTests(unittest.TestCase):
         self.assertEqual(dataset["cases"], 3)
         self.assertEqual(dataset["by_label"], {"buggy": 2, "clean": 1})
         self.assertEqual(dataset["by_label_status"], {"confirmed": 2, "inferred": 1})
-        self.assertEqual(state["nfv"]["summary"], {"completed": 1, "running": 1, "not started": 1})
+        # A finished NFV run is "evaluating" until every LLM-judge item for it is recorded.
+        self.assertEqual(state["nfv"]["summary"], {"evaluating": 1, "running": 1, "not started": 1})
         rows = {row["case_id"]: row for row in state["nfv"]["cases"]}
         self.assertEqual((rows["b1"]["properties_completed"], rows["b1"]["properties_total"]), (1, 1))
         self.assertEqual(rows["b2"]["phase"], "analyzing")
         self.assertEqual((rows["b2"]["properties_completed"], rows["b2"]["properties_total"]), (2, 3))
         self.assertEqual(rows["c1"]["status"], "not started")
         self.assertEqual(rows["b1"]["outcomes"], {"refuted": 1})
+        self.assertEqual((rows["b1"]["nfv_status"], rows["b1"]["judge_done"], rows["b1"]["judge_expected"]),
+                         ("completed", 0, 4))
         self.assertEqual(state["nfv"]["properties"], {"completed": 3, "total": 4})
         self.assertEqual(state["results"]["refutations"]["total"], 1)
         self.assertEqual(state["results"]["recall_location"], 0.5)
+
+    def test_status_is_completed_once_all_judge_items_are_recorded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_case(tmp, clean_case("c1"))
+            run_id = "1" * 32
+            write_run(Path(tmp) / "runs" / "c1", run_id, properties=[prop("P1", "verified")])
+            judge_dir = Path(tmp) / "judge"
+            judge_dir.mkdir()
+            verdicts = {"P1/property": {"relevance": "meaningful", "reason": "r"},
+                        "verdict": {"decision": "accept", "confidence": 3, "reason": "r", "blocking_issue": None},
+                        "coverage": {"properties": [{"id": "P1", "label": "holds", "reason": "r"}], "reason": "r"}}
+            for name, item in (("judgments.jsonl", "P1/property"), ("verdicts.jsonl", "verdict"),
+                               ("coverage.jsonl", "coverage")):
+                (judge_dir / name).write_text(json.dumps(
+                    {"item_id": f"c1/{run_id}/{item}", "case_id": "c1", "run_id": run_id,
+                     "kind": item.rsplit("/", 1)[-1], "verdict": verdicts[item]}) + "\n")
+            state = dashboard.collect_state(tmp)
+        row = state["nfv"]["cases"][0]
+        self.assertEqual((row["status"], row["judge_done"], row["judge_expected"]), ("completed", 3, 3))
+        self.assertEqual(state["nfv"]["summary"], {"completed": 1})
+        self.assertEqual(state["results"]["verdict_judge"]["tn"], 1)
+        self.assertEqual(state["results"]["coverage_judge"]["clean_properties"], 1)
+        self.assertEqual(state["judge"]["verdicts"], {"judged": 1, "errors": 0})
+        self.assertEqual(state["judge"]["coverage"], {"judged": 1, "errors": 0})
+
+    def test_page_shows_evaluating_status_and_holistic_results(self):
+        for needle in (".s-evaluating", "judge_done", "merge verdict", "property coverage", "funnel"):
+            self.assertIn(needle, dashboard.PAGE)
 
     def test_case_rows_link_pr_and_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -134,7 +165,9 @@ class StateTests(unittest.TestCase):
             state = dashboard.collect_state(tmp)
         self.assertEqual(state["dataset"]["candidates"]["pull_requests"], 50)
         self.assertEqual(state["dataset"]["candidates"]["eligible_by_kind"], {"fixed-later": 2, "reverted": 1})
-        self.assertEqual(state["judge"], {"items": 2, "judged": 1, "errors": 1})
+        self.assertEqual(state["judge"], {"items": 2, "judged": 1, "errors": 1,
+                                          "verdicts": {"judged": 0, "errors": 0},
+                                          "coverage": {"judged": 0, "errors": 0}})
 
 
 class ViewLogicTests(unittest.TestCase):
