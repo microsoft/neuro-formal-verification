@@ -128,8 +128,10 @@ class ParseTests(unittest.TestCase):
     def test_included_only_when_confidently_wrong(self):
         self.assertTrue(pr_judge.is_buggy(decision()))
         self.assertTrue(pr_judge.is_buggy(decision(category="performance-regression", confidence=4)))
-        self.assertFalse(pr_judge.is_buggy(decision(confidence=3)))
-        self.assertTrue(pr_judge.is_buggy(decision(confidence=3), min_confidence=3))
+        # Requirement: confidence 3 or above is enough by default.
+        self.assertTrue(pr_judge.is_buggy(decision(confidence=3)))
+        self.assertFalse(pr_judge.is_buggy(decision(confidence=2)))
+        self.assertFalse(pr_judge.is_buggy(decision(confidence=3), min_confidence=4))
         for verdict in ("not-wrong", "unclear"):
             self.assertFalse(pr_judge.is_buggy(decision(verdict=verdict, category="stale")))
         self.assertFalse(pr_judge.is_buggy(None))
@@ -174,6 +176,14 @@ class JudgeRunTests(unittest.TestCase):
             self.assertEqual((rows, asked), ([], []))
             latest = pr_judge.load_judgments(out)
             self.assertEqual(set(latest), {7, 10})
+
+    def test_threshold_is_applied_when_reading_the_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "closed-prs.jsonl"
+            self.run_judge(out, [json.dumps(decision(confidence=3)), json.dumps(decision(confidence=3))],
+                           min_confidence=4)
+            self.assertFalse(any(r["buggy"] for r in pr_judge.load_judgments(out).values()))
+            self.assertTrue(all(r["buggy"] for r in pr_judge.load_judgments(out, min_confidence=3).values()))
 
     def test_limit_and_one_retry_on_invalid_answers(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -223,6 +233,20 @@ class SelectWithClosedTests(unittest.TestCase):
             {"number": 1, "id": "z3-1", "source": "fixed-later", "fix_ref": "#900"},
             {"number": 5, "id": "z3-5", "source": "clean", "fix_ref": None}])
         self.assertNotIn(7, [c["number"] for c in miner.select_cases(candidates, 4, prefix="z3")])
+
+    def test_judged_closed_prs_fill_buggy_slots_before_merged_ones(self):
+        candidates = [
+            {"number": 1, "kinds": ["reverted"], "merged_at": "2026-09-01", "files": {"eligible": True},
+             "evidence": [{"kind": "reverted", "ref": "#900"}]},
+            {"number": 7, "kinds": ["rejected"], "merged_at": None, "closed_at": "2026-02-01",
+             "files": {"eligible": True}, "evidence": []},
+            {"number": 5, "kinds": ["clean-candidate"], "merged_at": "2026-01-05", "files": {"eligible": True},
+             "evidence": []}]
+        judgments = {7: {"buggy": True, "decision": decision()}}
+        chosen = miner.select_cases(candidates, 2, prefix="z3", closed_judgments=judgments)
+        self.assertEqual([c["number"] for c in chosen], [7, 5])
+        chosen = miner.select_cases(candidates, 4, prefix="z3", closed_judgments=judgments)
+        self.assertEqual([c["number"] for c in chosen], [7, 1, 5])
 
 
 class CaseFromJudgmentTests(unittest.TestCase):

@@ -29,7 +29,7 @@ and half clean, newest first. It then exports `WS/dataset` and validates it.
 - **`--judge-closed`** (billable; needs NFV installed) adds closed-unmerged PRs. An
   LLM judge reads each PR's discussion: description, comments, reviews and
   failing CI checks. It includes the PR as a buggy case (`source: rejected`) only
-  when it is confident (≥ `--min-confidence`, default 4 of 5) that the PR was
+  when it is confident (≥ `--min-confidence`, default 3 of 5) that the PR was
   **wrong**. All other closed PRs (superseded, stale, unwanted, unclear) are left
   out. Details:
   - The wrongness need not be in NFV's current scope. Its category (for example
@@ -37,6 +37,7 @@ and half clean, newest first. It then exports `WS/dataset` and validates it.
     `incorrect-approach`) is stored in `defect.label_judge`, so you can filter
     results by scope.
   - Every quote the judge cites must match the discussion exactly.
+  - Judged PRs fill the buggy slots before merged fixed/reverted PRs.
   - The case's head is the commit the problem was found on.
   - The discussion is never given to NFV.
   - Results are cached in `WS/judge/closed-prs.jsonl`, so reruns don't pay again.

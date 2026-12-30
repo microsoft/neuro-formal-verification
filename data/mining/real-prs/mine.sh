@@ -25,7 +25,7 @@ labels are INFERRED: review WS/cases/*/case.json and intent.md, then rerun with
                         (source rejected); the rest are left out. Needs NFV installed.
   --judge-model M       closed-PR judge model (default claude-opus-5.6)
   --max-judged N        judge at most N closed PRs, newest first (default 3*number)
-  --min-confidence C    judge confidence 1-5 needed to include a closed PR (default 4)
+  --min-confidence C    judge confidence 1-5 needed to include a closed PR (default 3)
   --workspace DIR       mining workspace (default: $NFV_WORK/mining/<name>,
                         NFV_WORK defaults to ~/nfv-work)
   --out DIR             dataset directory (default: WORKSPACE/dataset)
@@ -47,7 +47,7 @@ log() { echo "==> $*" >&2; }
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 PY=${PYTHON:-python3}
-JUDGE=0 JUDGE_MODEL=claude-opus-5.6 MAX_JUDGED="" MIN_CONF=4
+JUDGE=0 JUDGE_MODEL=claude-opus-5.6 MAX_JUDGED="" MIN_CONF=3
 REPO="" NUMBER="" FIX=0 WS="" OUT="" NAME="" CLONE="" SINCE="" CLEAN_BEFORE="" REFRESH=0 FORCE=0
 
 while [[ $# -gt 0 ]]; do
@@ -115,7 +115,7 @@ if [[ $JUDGE -eq 1 ]]; then
   log "judging up to $MAX_JUDGED closed-unmerged PRs with $JUDGE_MODEL"
   (unset COPILOT_CLI_PATH; M judge-closed --workspace "$WS" --model "$JUDGE_MODEL" --limit "$MAX_JUDGED" \
     --min-confidence "$MIN_CONF") || die "closed-PR judging failed"
-  SELECT=(--include-closed)
+  SELECT=(--include-closed --min-confidence "$MIN_CONF")
 fi
 
 # 4. Draft cases (already drafted ones count towards N).

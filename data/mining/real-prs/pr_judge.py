@@ -190,7 +190,10 @@ def parse_decision(text, discussion) -> dict:
             "reason": str(value.get("reason") or "")}
 
 
-def is_buggy(decision, min_confidence=4) -> bool:
+DEFAULT_MIN_CONFIDENCE = 3
+
+
+def is_buggy(decision, min_confidence=DEFAULT_MIN_CONFIDENCE) -> bool:
     """Include a closed PR only when the judge confidently says it was wrong."""
     return bool(decision) and decision.get("verdict") == "wrong" and decision.get("confidence", 0) >= min_confidence
 
@@ -199,8 +202,11 @@ def message_urls(discussion) -> dict:
     return {m["id"]: m.get("url") for m in discussion["messages"]}
 
 
-def load_judgments(path, rubric=RUBRIC_VERSION) -> dict:
-    """Latest row per PR number for `rubric` (invalid rows included, so callers can retry them)."""
+def load_judgments(path, rubric=RUBRIC_VERSION, min_confidence=None) -> dict:
+    """Latest row per PR number for `rubric` (invalid rows included, so callers can retry them).
+
+    With `min_confidence`, each row's `buggy` flag is recomputed for that threshold.
+    """
     latest = {}
     path = Path(path)
     if path.is_file():
@@ -209,10 +215,14 @@ def load_judgments(path, rubric=RUBRIC_VERSION) -> dict:
                 row = json.loads(line)
                 if row.get("rubric") == rubric:
                     latest[row["number"]] = row
+    if min_confidence is not None:
+        for row in latest.values():
+            row["buggy"] = is_buggy(row.get("decision"), min_confidence)
     return latest
 
 
-async def judge_closed(candidates, repo, ask, *, model, out, gh=gh_json, limit=None, min_confidence=4,
+async def judge_closed(candidates, repo, ask, *, model, out, gh=gh_json, limit=None,
+                       min_confidence=DEFAULT_MIN_CONFIDENCE,
                        parallel=4, log=lambda message: None) -> list[dict]:
     """Judge eligible closed-unmerged candidates (newest first) without a valid cached row.
 

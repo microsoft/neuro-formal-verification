@@ -90,7 +90,8 @@ def cmd_select(args):
     root = _workspace(args) / "cases"
     existing = {p.name for p in root.iterdir() if p.is_dir()} if root.is_dir() else set()
     prefix = args.prefix or mined["repository"].split("/")[1].lower()
-    judgments = pr_judge.load_judgments(_judgments_path(args)) if args.include_closed else None
+    judgments = (pr_judge.load_judgments(_judgments_path(args), min_confidence=args.min_confidence)
+                 if args.include_closed else None)
     for case in miner.select_cases(mined["candidates"], args.number, prefix=prefix, existing=existing,
                                    closed_judgments=judgments):
         print(f"{case['number']}\t{case['id']}\t{case['source']}\t{case['fix_ref'] or '-'}\t"
@@ -112,7 +113,7 @@ def cmd_draft(args):
     head = args.head or pr["head"]["sha"]
     judgment = None
     if args.source == "rejected":
-        judgment = pr_judge.load_judgments(_judgments_path(args)).get(args.number)
+        judgment = pr_judge.load_judgments(_judgments_path(args), min_confidence=1).get(args.number)
         if judgment and judgment.get("buggy") and not args.head:
             head = judgment["decision"].get("reviewed_commit") or head
     if head != pr["head"]["sha"] and subprocess.run(["git", "-C", str(clone), "cat-file", "-e", f"{head}^{{commit}}"],
@@ -195,7 +196,8 @@ def main(argv=None):
                 "LLM-judge closed-unmerged candidates from their discussion (BILLABLE; cached)")
     p.add_argument("--model", required=True, help="Judge model")
     p.add_argument("--limit", type=int, help="Judge at most this many closed PRs in total (newest first)")
-    p.add_argument("--min-confidence", type=int, default=4, help="Confidence (1-5) needed to count as wrong")
+    p.add_argument("--min-confidence", type=int, default=pr_judge.DEFAULT_MIN_CONFIDENCE,
+                   help="Confidence (1-5) needed to count as wrong")
     p.add_argument("--parallel", type=int, default=4)
     p.add_argument("--timeout", type=float, default=300.0)
     p = command("select", cmd_select, "Choose cases to draft from the mined candidates (TSV to stdout)")
@@ -203,6 +205,8 @@ def main(argv=None):
     p.add_argument("--prefix", help="Case id prefix (default: repository name)")
     p.add_argument("--include-closed", action="store_true",
                    help="Also use closed-unmerged PRs that judge-closed found wrong")
+    p.add_argument("--min-confidence", type=int, default=pr_judge.DEFAULT_MIN_CONFIDENCE,
+                   help="Judge confidence (1-5) needed to include a closed PR")
     p = command("draft", cmd_draft, "Draft a case with an inferred label from a PR")
     p.add_argument("--repo", required=True)
     p.add_argument("--clone", required=True)

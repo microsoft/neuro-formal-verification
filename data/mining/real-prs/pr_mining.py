@@ -218,7 +218,8 @@ def select_cases(candidates, number, *, prefix, existing=(), closed_judgments=No
     Buggy: eligible merged PRs later reverted (preferred source) or fixed, with
     that evidence as the fix ref; and, given `closed_judgments` ({PR number: row}
     from `pr_judge`), eligible closed-unmerged PRs the judge confidently found
-    wrong (source `rejected`, head = the commit the problem was found on). Clean: eligible clean candidates without later
+    wrong (source `rejected`, head = the commit the problem was found on); these
+    fill the buggy slots before merged PRs. Clean: eligible clean candidates without later
     fix-like commits on their files. Case ids are `<prefix>-<number>`; ids in
     `existing` (already drafted) count towards the targets and are not returned.
     This is a starting point; labels still need human confirmation.
@@ -235,8 +236,9 @@ def select_cases(candidates, number, *, prefix, existing=(), closed_judgments=No
         return (c["kinds"] == ["rejected"] and bool((c.get("files") or {}).get("eligible"))
                 and bool((judged.get(c["number"]) or {}).get("buggy")))
 
-    buggy = newest([c for c in candidates if eligible(c) and {"fixed-later", "reverted"} & set(c["kinds"])]
-                   + [c for c in candidates if judged_wrong(c)])
+    # Judged closed PRs fill buggy slots first: including them is why judgments are given.
+    buggy = (newest([c for c in candidates if judged_wrong(c)])
+             + newest([c for c in candidates if eligible(c) and {"fixed-later", "reverted"} & set(c["kinds"])]))
     clean = newest(c for c in candidates if eligible(c) and c["kinds"] == ["clean-candidate"]
                    and not c.get("later_fix_commits"))
     existing = set(existing)
