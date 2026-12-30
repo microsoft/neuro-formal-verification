@@ -5,20 +5,25 @@
 
 `python -m evaluation.real_prs dashboard --data <dir> [--host 0.0.0.0] [--port 8765]`
 
-Serves one page and `/api/state`. The state is recomputed from the
+Serves one page, `/api/state` and `/api/diff`. The state is recomputed from the
 experiment directory on every request: dataset statistics, NFV progress per
 case (from each run's `status.json`, `property_completed` log events and the
 incremental `report.json`), LLM-judge progress and live evaluation results.
-Nothing else is served, nothing is written, and no NFV or judge work runs.
+`/api/diff` shows a case's reviewed change (`git diff base head` in the local
+clone, which only reads Git objects) or one of its recorded fix/revert
+evidence items (`git show` of a commit, or read-only `gh pr diff`). Nothing
+else is served, nothing is written, and no NFV or judge work runs.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import subprocess
 from collections import Counter
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 
 from . import schema, scoring
@@ -53,6 +58,83 @@ def _github_url(repository, ref):
     if re.fullmatch(r"[0-9a-f]{40}", ref):
         return f"{base}/commit/{ref}"
     return None
+
+
+DIFF_LIMIT = 2_000_000
+_PR_DIFFS: dict = {}
+_GIT_SAFE = ("--no-ext-diff", "--no-textconv", "--no-color")
+
+
+def gh_pr_diff(repository, number) -> str:
+    return subprocess.run(["gh", "pr", "diff", str(number), "-R", repository], check=True,
+                          capture_output=True, text=True, timeout=60).stdout
+
+
+def _git(clone, *args):
+    result = subprocess.run(["git", "-C", str(clone), *args], capture_output=True, timeout=60)
+    return result.returncode, result.stdout.decode("utf-8", errors="replace")
+
+
+def _require_commit(clone, sha, fetch_hint):
+    code, _ = _git(clone, "cat-file", "-e", f"{sha}^{{commit}}")
+    if code != 0:
+        raise LookupError(f"commit {sha[:10]} is not in {clone}; run: git -C {clone} fetch origin {fetch_hint}")
+
+
+def case_diff(data_dir, case_id, ref=None, *, clone=None, gh_diff=gh_pr_diff, limit=DIFF_LIMIT) -> dict:
+    """Diff of a case's reviewed change, or of one of its recorded evidence refs.
+
+    KeyError: unknown case or a ref that is not recorded evidence of the case.
+    LookupError: the clone, a commit or the GitHub diff is unavailable.
+    """
+    data_dir = Path(data_dir)
+    if not isinstance(case_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", case_id) \
+            or not (data_dir / "cases" / case_id).is_dir():
+        raise KeyError(f"unknown case {case_id!r}")
+    try:
+        case = schema.load_case(data_dir / "cases" / case_id)
+    except schema.CaseError as exc:
+        raise KeyError(str(exc)) from exc
+    repo = case["repository"]
+    clone = Path(clone) if clone else data_dir / repo.split("/")[1]
+    if ref:
+        evidence = {e["ref"]: e["kind"] for e in (case.get("defect") or {}).get("evidence", [])}
+        if ref not in evidence or not _github_url(repo, ref):
+            raise KeyError(f"{ref!r} is not linkable evidence of {case_id}")
+        kind = evidence[ref].replace("-", " ")
+        url = _github_url(repo, ref)
+        if ref.startswith("#"):
+            number = int(ref[1:])
+            key = (gh_diff, repo, number)
+            if key not in _PR_DIFFS:
+                try:
+                    _PR_DIFFS[key] = gh_diff(repo, number)
+                except (subprocess.SubprocessError, OSError) as exc:
+                    raise LookupError(f"could not read PR #{number} from GitHub: {exc}") from exc
+            title, text = f"{kind}: PR #{number}", _PR_DIFFS[key]
+        else:
+            if not (clone / ".git").exists():
+                raise LookupError(f"no local clone at {clone}")
+            _require_commit(clone, ref, ref)
+            code, text = _git(clone, "show", *_GIT_SAFE, "--format=fuller", ref)
+            if code != 0:
+                raise LookupError(f"git show {ref[:10]} failed")
+            title = f"{kind}: commit {ref[:10]}"
+    else:
+        if not (clone / ".git").exists():
+            raise LookupError(f"no local clone at {clone}")
+        hint = f"pull/{case['pr']}/head" if case.get("pr") else case["head_sha"]
+        for sha in (case["base_sha"], case["head_sha"]):
+            _require_commit(clone, sha, hint)
+        code, text = _git(clone, "diff", *_GIT_SAFE, case["base_sha"], case["head_sha"])
+        if code != 0:
+            raise LookupError("git diff failed")
+        span = f"{case['base_sha'][:10]}..{case['head_sha'][:10]}"
+        title = f"Reviewed change: PR #{case['pr']} ({span})" if case.get("pr") else f"Reviewed change ({span})"
+        url = f"https://github.com/{repo}/pull/{case['pr']}/files" if case.get("pr") else None
+    truncated = len(text) > limit
+    return {"case_id": case_id, "ref": ref, "title": title, "url": url,
+            "diff": text[:limit], "truncated": truncated}
 
 
 def _case_row(case, data_dir: Path) -> dict:
@@ -197,6 +279,19 @@ PAGE_TEMPLATE = """<!doctype html>
  .controls button{padding:4px 10px;border:1px solid #d0d7de;border-radius:6px;background:#fff;cursor:pointer}
  th button.sort{background:none;border:0;padding:0;font:inherit;font-weight:600;cursor:pointer;color:inherit}
  th select{font-size:12px;max-width:150px;margin-top:4px}
+ button.mini{font-size:11px;padding:0 6px;margin-left:6px;border:1px solid #d0d7de;border-radius:4px;background:#f6f8fa;cursor:pointer}
+ .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:10}
+ .modal[hidden]{display:none}
+ .modal-box{background:#fff;width:min(1200px,95vw);height:88vh;display:flex;flex-direction:column;border-radius:8px;overflow:hidden}
+ .modal-head{display:flex;gap:12px;align-items:center;padding:10px 14px;border-bottom:1px solid #d0d7de}
+ .modal-head .spacer{flex:1}
+ .modal-head button{font-size:18px;border:0;background:none;cursor:pointer}
+ #diff-files{padding:6px 14px;border-bottom:1px solid #d0d7de;max-height:22vh;overflow:auto;font-size:12px}
+ #diff-files button{border:0;background:none;color:#0969da;cursor:pointer;padding:0;font:inherit}
+ #diff-body{margin:0;overflow:auto;flex:1;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;padding:6px 0}
+ .dl{display:block;padding:0 12px;white-space:pre}
+ .da{background:#dafbe1} .dd{background:#ffebe9} .dh{background:#ddf4ff;color:#0550ae}
+ .df{background:#f6f8fa;font-weight:600;border-top:1px solid #d0d7de;margin-top:8px}
  .bar{background:#eaeef2;border-radius:4px;height:10px;width:140px;overflow:hidden;display:inline-block;vertical-align:middle}
  .bar span{display:block;height:100%;background:#2da44e}
  .s-completed{color:#1a7f37;font-weight:600} .s-running{color:#9a6700;font-weight:600}
@@ -216,6 +311,15 @@ PAGE_TEMPLATE = """<!doctype html>
 <p class="note">NFV refutations are conditional MODEL refutations; only reproduction on the real code confirms a bug.
 LLM-judge metrics are separate and never change the mechanical metrics.</p>
 <div id="results"></div>
+<div id="diff-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="diff-title">
+ <div class="modal-box">
+  <div class="modal-head"><b id="diff-title"></b><span class="spacer"></span>
+   <a id="diff-link" target="_blank" rel="noopener noreferrer" hidden>open on GitHub</a>
+   <button id="diff-close" type="button" aria-label="Close diff">&times;</button></div>
+  <div id="diff-files"></div>
+  <pre id="diff-body"></pre>
+ </div>
+</div>
 <script>
 /*VIEW_JS*/
 let LAST=null;
@@ -259,6 +363,36 @@ function updateHead(rows){
    while(sel.firstChild) sel.removeChild(sel.firstChild);
    wanted.forEach(v=>{const o=document.createElement('option'); o.value=v; o.textContent=v===''?'all':v; sel.appendChild(o);});}
   sel.value=current;});}
+let DIFF_TOKEN=0, DIFF_OPENER=null;
+function diffButton(caseId,ref,label){const b=document.createElement('button'); b.type='button'; b.className='mini';
+ b.textContent='diff'; b.title='View '+label+' diff'; b.addEventListener('click',()=>openDiff(caseId,ref,b)); return b;}
+function renderDiff(result){
+ document.getElementById('diff-title').textContent=result.title+(result.truncated?' (truncated)':'');
+ const a=document.getElementById('diff-link');
+ if(result.url&&result.url.startsWith('https://github.com/')){a.href=result.url; a.hidden=false;} else a.hidden=true;
+ const body=clear('diff-body'), files=clear('diff-files'); const stats=[]; let current=null;
+ result.diff.split('\\n').forEach(line=>{let cls='dl';
+  if(line.startsWith('diff --git ')){cls+=' df'; const m=/ b\\/(.*)$/.exec(line); current={path:m?m[1]:line,add:0,del:0,id:'diff-file-'+stats.length}; stats.push(current);}
+  else if(line.startsWith('@@')) cls+=' dh';
+  else if(line.startsWith('+')&&!line.startsWith('+++')){cls+=' da'; if(current) current.add++;}
+  else if(line.startsWith('-')&&!line.startsWith('---')){cls+=' dd'; if(current) current.del++;}
+  const span=el('span',line===''?' ':line,cls); if(cls.includes('df')) span.id=current.id; body.appendChild(span);});
+ files.appendChild(el('span',stats.length+' file'+(stats.length===1?'':'s')+' changed: ','muted'));
+ stats.forEach((f,i)=>{const b=el('button',f.path); b.type='button'; b.addEventListener('click',()=>document.getElementById(f.id).scrollIntoView());
+  files.appendChild(b); files.appendChild(el('span',' (+'+f.add+' / -'+f.del+')'+(i<stats.length-1?', ':''),'muted'));});}
+async function openDiff(caseId,ref,opener){
+ const token=++DIFF_TOKEN; DIFF_OPENER=opener||null; const modal=document.getElementById('diff-modal'); modal.hidden=false;
+ document.getElementById('diff-title').textContent='Loading diff for '+caseId+'...'; document.getElementById('diff-link').hidden=true;
+ clear('diff-files'); clear('diff-body'); document.getElementById('diff-close').focus();
+ const q=new URLSearchParams({case:caseId}); if(ref) q.set('ref',ref);
+ try{const r=await fetch('/api/diff?'+q.toString(),{cache:'no-store'}); const j=await r.json();
+  if(token!==DIFF_TOKEN) return; if(!r.ok) throw new Error(j.error||('HTTP '+r.status)); renderDiff(j);}
+ catch(e){if(token!==DIFF_TOKEN) return; document.getElementById('diff-title').textContent='Diff unavailable';
+  clear('diff-body').appendChild(el('span',String(e.message||e),'dl err'));}}
+function closeDiff(){DIFF_TOKEN++; document.getElementById('diff-modal').hidden=true; if(DIFF_OPENER) DIFF_OPENER.focus();}
+function initDiff(){document.getElementById('diff-close').addEventListener('click',closeDiff);
+ document.getElementById('diff-modal').addEventListener('click',e=>{if(e.target.id==='diff-modal') closeDiff();});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.getElementById('diff-modal').hidden) closeDiff();});}
 function el(tag, text, cls){const e=document.createElement(tag); if(text!==undefined&&text!==null) e.textContent=String(text); if(cls) e.className=cls; return e;}
 function clear(id){const n=document.getElementById(id); while(n.firstChild) n.removeChild(n.firstChild); return n;}
 function card(parent,label,value){const c=el('div',undefined,'card'); c.appendChild(el('b',value)); c.appendChild(el('span',label)); parent.appendChild(c);}
@@ -273,8 +407,8 @@ function renderCases(rows){
  const tb=clear('cases');
  shown.forEach(r=>{const tr=el('tr'); const name=el('td'); name.appendChild(el('div',r.case_id)); if(r.title) name.appendChild(el('div',r.title,'muted'));
   tr.appendChild(name); const pc=el('td');
-  if(r.pr_url){const d=el('div'); d.appendChild(el('span','reviewed: ')); d.appendChild(link('PR #'+r.pr,r.pr_url)); pc.appendChild(d);} else pc.appendChild(el('div','-'));
-  (r.evidence||[]).forEach(e=>{const d=el('div',undefined,'muted'); d.appendChild(el('span',e.kind.replace(/-/g,' ')+': ')); d.appendChild(link(e.url&&e.ref.length===40?e.ref.slice(0,10):e.ref,e.url)); pc.appendChild(d);});
+  if(r.pr_url){const d=el('div'); d.appendChild(el('span','reviewed: ')); d.appendChild(link('PR #'+r.pr,r.pr_url)); d.appendChild(diffButton(r.case_id,null,'reviewed change')); pc.appendChild(d);} else pc.appendChild(el('div','-'));
+  (r.evidence||[]).forEach(e=>{const d=el('div',undefined,'muted'); d.appendChild(el('span',e.kind.replace(/-/g,' ')+': ')); d.appendChild(link(e.url&&e.ref.length===40?e.ref.slice(0,10):e.ref,e.url)); if(e.url) d.appendChild(diffButton(r.case_id,e.ref,e.kind)); pc.appendChild(d);});
   tr.appendChild(pc); tr.appendChild(el('td',r.label)); tr.appendChild(el('td',r.source)); tr.appendChild(el('td',r.review_status));
   const st=el('td',r.status,'s-'+r.status.replace(' ','-')); if(r.diagnostic) st.appendChild(el('div',r.diagnostic,'err')); tr.appendChild(st);
   tr.appendChild(el('td',r.phase||'-')); const pr=el('td'); if(r.run_id) pr.appendChild(bar(r.properties_completed,r.properties_total)); else pr.textContent='-'; tr.appendChild(pr);
@@ -311,14 +445,14 @@ function render(s){
 }
 async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'}); render(await r.json());}
  catch(e){document.getElementById('meta').textContent='Dashboard unreachable: '+e;}}
-loadView(); buildHead(); refresh(); setInterval(refresh,5000);
+loadView(); buildHead(); initDiff(); refresh(); setInterval(refresh,5000);
 </script></body></html>
 """
 
 PAGE = PAGE_TEMPLATE.replace("/*VIEW_JS*/", VIEW_JS)
 
 
-def make_server(data_dir, host="0.0.0.0", port=8765) -> ThreadingHTTPServer:
+def make_server(data_dir, host="0.0.0.0", port=8765, *, clone=None, gh_diff=gh_pr_diff) -> ThreadingHTTPServer:
     data_dir = Path(data_dir).expanduser().resolve()
 
     class Handler(BaseHTTPRequestHandler):
@@ -332,7 +466,18 @@ def make_server(data_dir, host="0.0.0.0", port=8765) -> ThreadingHTTPServer:
             self.wfile.write(body)
 
         def do_GET(self):
-            path = self.path.split("?", 1)[0]
+            parts = urlsplit(self.path)
+            path = parts.path
+            if path == "/api/diff":
+                query = parse_qs(parts.query)
+                try:
+                    result = case_diff(data_dir, query.get("case", [""])[0], query.get("ref", [None])[0],
+                                       clone=clone, gh_diff=gh_diff)
+                except KeyError as exc:
+                    return self._send(404, json.dumps({"error": exc.args[0]}).encode("utf-8"), "application/json")
+                except LookupError as exc:
+                    return self._send(409, json.dumps({"error": str(exc)}).encode("utf-8"), "application/json")
+                return self._send(200, json.dumps(result).encode("utf-8"), "application/json")
             if path == "/":
                 self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
             elif path == "/api/state":
@@ -351,8 +496,8 @@ def make_server(data_dir, host="0.0.0.0", port=8765) -> ThreadingHTTPServer:
     return ThreadingHTTPServer((host, port), Handler)
 
 
-def serve(data_dir, host="0.0.0.0", port=8765):
-    server = make_server(data_dir, host, port)
+def serve(data_dir, host="0.0.0.0", port=8765, clone=None):
+    server = make_server(data_dir, host, port, clone=clone)
     print(f"NFV experiment dashboard for {Path(data_dir).resolve()} on http://{host}:{server.server_address[1]}/ "
           "(read-only; Ctrl-C to stop)", flush=True)
     try:

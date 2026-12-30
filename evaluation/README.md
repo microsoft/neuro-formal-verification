@@ -186,12 +186,19 @@ five seconds while `run-plan.sh`, the judge and scoring run. It shows:
   progress bar from `property_completed` events in `worker.log` /
   `launcher.log` (falling back to `report.json`), with outcomes so far and
   failure diagnostics.
+  The case table links each reviewed PR and its fixed-by/reverted-by
+  evidence; columns sort on click, categorical columns have filters, a search
+  box matches case, title, PR, evidence and outcomes, and the view is kept in
+  the URL. **diff** buttons open the reviewed change (`git diff base head` in
+  the local clone, `<data>/<repository name>` or `--clone`) or an evidence
+  item (`git show` for a commit, `gh pr diff` for a PR) in a modal with a
+  per-file summary.
 - **LLM judge:** judged items and invalid answers.
 - **Evaluation results:** the mechanical metrics of `score`, computed live
   from the latest runs, and the separate LLM-judge columns.
 
-The server only exposes `/` and `/api/state`, never files, and does not run NFV
-or the judge. Binding `0.0.0.0` makes the experiment's case titles, labels
+The server only exposes `/`, `/api/state` and `/api/diff` (recorded cases and
+evidence only), never files, and does not run NFV or the judge. Binding `0.0.0.0` makes the experiment's case titles, labels
 and progress visible to anyone who can reach the port; use `--host 127.0.0.1`
 on shared machines.
 

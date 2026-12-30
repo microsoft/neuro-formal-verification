@@ -199,7 +199,7 @@ def cmd_agreement(args):
 
 
 def cmd_dashboard(args):
-    dashboard.serve(_data(args), args.host, args.port)
+    dashboard.serve(_data(args), args.host, args.port, clone=args.clone)
 
 
 def main(argv=None):
@@ -257,6 +257,7 @@ def main(argv=None):
     p = command("dashboard", cmd_dashboard, "Serve a live, read-only progress dashboard")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--clone", help="Local clone for diffs (default: <data>/<repository name>)")
     args = parser.parse_args(argv)
     args.func(args)
 

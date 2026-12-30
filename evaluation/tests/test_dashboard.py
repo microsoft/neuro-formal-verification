@@ -154,6 +154,19 @@ class ViewLogicTests(unittest.TestCase):
     def test_default_order_is_input_order(self):
         self.assertEqual(self.view({}), ["z3-2", "z3-10", "z3-1"])
 
+    def test_whole_page_script_parses(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        script = dashboard.PAGE.split("<script>", 1)[1].split("</script>", 1)[0]
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as handle:
+            handle.write(script)
+        try:
+            result = subprocess.run([node, "--check", handle.name], capture_output=True, text=True)
+        finally:
+            Path(handle.name).unlink()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_sort_is_natural_and_reversible(self):
         self.assertEqual(self.view({"sort": "case_id", "dir": 1}), ["z3-1", "z3-2", "z3-10"])
         self.assertEqual(self.view({"sort": "case_id", "dir": -1}), ["z3-10", "z3-2", "z3-1"])
@@ -170,6 +183,112 @@ class ViewLogicTests(unittest.TestCase):
         self.assertEqual(self.view({"text": "#77"}), ["z3-2"])
         self.assertEqual(self.view({"text": "refuted", "filters": {"label": "clean"}}), [])
         self.assertEqual(self.view({"filters": {"label": ""}}), ["z3-2", "z3-10", "z3-1"])
+
+
+class DiffTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name)
+        self.clone = self.data / "z3"
+        self.clone.mkdir()
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.clone), *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        git("init", "-q")
+        git("config", "user.email", "t@example.com")
+        git("config", "user.name", "t")
+        (self.clone / "a.cpp").write_text("int f() {\n  return 1;\n}\n")
+        git("add", "a.cpp")
+        git("commit", "-qm", "base")
+        self.base = git("rev-parse", "HEAD")
+        (self.clone / "a.cpp").write_text("int f() {\n  return 2;\n}\n")
+        git("commit", "-qam", "head")
+        self.head = git("rev-parse", "HEAD")
+        (self.clone / "a.cpp").write_text("int f() {\n  return 3;\n}\n")
+        git("commit", "-qam", "Fix f again")
+        self.fix = git("rev-parse", "HEAD")
+        defect = {**buggy_case()["defect"], "evidence": [{"kind": "fixed-by", "ref": self.fix},
+                                                         {"kind": "fixed-by", "ref": "#77"}]}
+        write_case(self.data, buggy_case("b1", base_sha=self.base, head_sha=self.head, defect=defect))
+        self.gh_calls = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def gh(self, repository, number):
+        self.gh_calls.append((repository, number))
+        return "diff --git a/b.cpp b/b.cpp\n+fixed\n"
+
+    def diff(self, ref=None, **kwargs):
+        return dashboard.case_diff(self.data, "b1", ref, gh_diff=self.gh, **kwargs)
+
+    def test_reviewed_change_diff_from_local_clone(self):
+        result = self.diff()
+        self.assertIn("-  return 1;", result["diff"])
+        self.assertIn("+  return 2;", result["diff"])
+        self.assertEqual(result["title"], f"Reviewed change: PR #1001 ({self.base[:10]}..{self.head[:10]})")
+        self.assertFalse(result["truncated"])
+        self.assertEqual(self.gh_calls, [])
+
+    def test_commit_evidence_diff_includes_message(self):
+        result = self.diff(self.fix)
+        self.assertIn("Fix f again", result["diff"])
+        self.assertIn("+  return 3;", result["diff"])
+
+    def test_pr_evidence_diff_uses_github_and_is_cached(self):
+        self.assertIn("+fixed", self.diff("#77")["diff"])
+        self.diff("#77")
+        self.assertEqual(self.gh_calls, [("Z3Prover/z3", 77)])
+
+    def test_unknown_case_or_ref_is_rejected(self):
+        with self.assertRaises(KeyError):
+            dashboard.case_diff(self.data, "nope", None, gh_diff=self.gh)
+        for ref in ("#78", "--output=/tmp/x", self.base):
+            with self.subTest(ref=ref), self.assertRaises(KeyError):
+                self.diff(ref)
+
+    def test_missing_commit_explains_how_to_fetch(self):
+        case = json.loads((self.data / "cases" / "b1" / "case.json").read_text())
+        case["head_sha"] = "e" * 40
+        (self.data / "cases" / "b1" / "case.json").write_text(json.dumps(case))
+        with self.assertRaises(LookupError) as caught:
+            self.diff()
+        self.assertIn("pull/1001/head", str(caught.exception))
+
+    def test_large_diff_is_truncated(self):
+        result = self.diff(limit=40)
+        self.assertTrue(result["truncated"])
+        self.assertLessEqual(len(result["diff"]), 40)
+
+    def test_clone_override(self):
+        with self.assertRaises(LookupError):
+            self.diff(clone=self.data / "missing")
+
+    def test_diff_route(self):
+        server = dashboard.make_server(self.data, "127.0.0.1", 0, gh_diff=self.gh)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with urllib.request.urlopen(base + "/api/diff?case=b1") as response:
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertIn("+  return 2;", json.loads(response.read())["diff"])
+            with urllib.request.urlopen(base + "/api/diff?case=b1&ref=%2377") as response:
+                self.assertIn("+fixed", json.loads(response.read())["diff"])
+            for query, code in (("case=nope", 404), ("case=b1&ref=%2399", 404), ("", 404)):
+                with self.subTest(query=query), self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(base + "/api/diff?" + query)
+                self.assertEqual(caught.exception.code, code)
+                self.assertIn("error", json.loads(caught.exception.read()))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_page_has_diff_modal(self):
+        for marker in ('id="diff-modal"', "/api/diff", "Escape"):
+            self.assertIn(marker, dashboard.PAGE)
 
 
 class ServerTests(unittest.TestCase):
