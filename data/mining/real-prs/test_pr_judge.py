@@ -84,6 +84,78 @@ class DiscussionTests(unittest.TestCase):
         self.assertLess(len(prompt), pr_judge.MAX_PROMPT_CHARS + 5_000)
 
 
+def ci_responses(head_runs, reviewed_runs=(), closed_at="2026-05-04T00:00:00Z"):
+    responses = dict(RESPONSES)
+    responses[f"repos/{REPO}/pulls/7"] = {**RESPONSES[f"repos/{REPO}/pulls/7"], "closed_at": closed_at}
+    responses[f"repos/{REPO}/commits/{HEAD}/check-runs"] = {"check_runs": list(head_runs)}
+    responses[f"repos/{REPO}/commits/{REVIEWED}/check-runs"] = {"check_runs": list(reviewed_runs)}
+    return responses
+
+
+def run(name, conclusion, completed="2026-05-03T12:00:00Z"):
+    return {"name": name, "conclusion": conclusion, "completed_at": completed, "html_url": f"https://ci/{name}"}
+
+
+class CiSignalTests(unittest.TestCase):
+    """CI evidence comes only from the PR's own check runs (read-only API; nothing is executed)."""
+
+    def signals(self, head_runs, reviewed_runs=(), **kwargs):
+        d = pr_judge.collect_discussion(REPO, 7, gh=fake_gh(ci_responses(head_runs, reviewed_runs, **kwargs)))
+        return d, d["ci"]
+
+    def test_checks_are_collected_per_commit_and_bots_are_separated(self):
+        d, ci = self.signals([run("ubuntu-build", "failure"), run("agent", "failure"),
+                              run("lint", "success")], [run("ubuntu-build", "success")])
+        self.assertEqual([c["sha"] for c in d["commits"]], [REVIEWED, HEAD])
+        self.assertEqual(ci["head_failing"], ["ubuntu-build"])
+        self.assertEqual(ci["bot_failing"], ["agent"])
+        self.assertEqual(ci["passed_earlier"], ["ubuntu-build"])
+        self.assertTrue(pr_judge.is_bot_check("NFV audit"))
+        self.assertTrue(pr_judge.is_bot_check("detection"))
+        self.assertFalse(pr_judge.is_bot_check("macos-clang test"))
+        for name in ("activation", "conclusion", "safe_outputs", "repository_context / handoff_context",
+                     "mark-ready", "dispatch", "nfv_admission"):
+            self.assertTrue(pr_judge.is_bot_check(name), name)
+        for name in ("Ubuntu build - cmake - debugGcc", "Compare exact traces", "build-test (macos-latest, 5)",
+                     "MacOS build with CMake", "Trace (msvc)"):
+            self.assertFalse(pr_judge.is_bot_check(name), name)
+        # Bot-check failures are not offered as quotable CI evidence.
+        self.assertEqual([m["body"] for m in d["messages"] if m["id"].startswith("K")], ["ubuntu-build: failure"])
+
+    def test_failures_fixed_by_a_later_commit_are_recovered(self):
+        d, ci = self.signals([run("ubuntu-build", "success")], [run("ubuntu-build", "failure")])
+        self.assertEqual(ci["head_failing"], [])
+        self.assertEqual(ci["recovered"], ["ubuntu-build"])
+
+    def test_breadth_and_time_to_close(self):
+        d, ci = self.signals([run("ubuntu-gcc", "failure"), run("macos-clang", "failure"),
+                              run("windows-msvc", "timed_out")], closed_at="2026-05-04T00:00:00Z")
+        self.assertEqual(ci["head_failing"], ["macos-clang", "ubuntu-gcc", "windows-msvc"])
+        self.assertEqual(ci["hours_failure_to_close"], 12.0)
+
+    def test_other_pr_references_are_listed(self):
+        responses = ci_responses([run("ubuntu-build", "failure")])
+        responses[f"repos/{REPO}/issues/7/comments"] = [
+            {"id": 5, "user": {"login": "m"}, "body": "Superseded by #12, see also Z3Prover/z3#13.",
+             "html_url": "u", "created_at": "t"}]
+        d = pr_judge.collect_discussion(REPO, 7, gh=fake_gh(responses))
+        self.assertEqual(d["ci"]["referenced_prs"], [12, 13])
+
+    def test_prompt_shows_ci_timeline_and_signals(self):
+        d, _ = self.signals([run("ubuntu-build", "failure"), run("agent", "failure")],
+                            [run("ubuntu-build", "success")])
+        prompt = pr_judge.build_prompt(d)
+        for text in ("CI by commit", f"{REVIEWED[:12]}: ubuntu-build=success", "agent=failure (bot)",
+                     "failing build/test jobs on the last commit: ubuntu-build",
+                     "passed on an earlier commit of this PR: ubuntu-build", "hours from failure to close: 12"):
+            self.assertIn(text, prompt)
+
+    def test_rubric_accepts_failing_ci_without_demanding_every_signal(self):
+        for phrase in ("failing-test", "passed on an earlier commit", "bot", "already broken", "superseded",
+                       "do not require"):
+            self.assertIn(phrase, pr_judge.SYSTEM)
+
+
 class ParseTests(unittest.TestCase):
     def setUp(self):
         self.d = pr_judge.collect_discussion(REPO, 7, gh=fake_gh(RESPONSES))

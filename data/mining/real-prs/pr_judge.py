@@ -13,7 +13,13 @@ PRs closed for other reasons (superseded, duplicate, stale, unwanted,
 withdrawn) or with an unclear outcome are not included at all.
 
 The judge reads the PR body, commits, issue comments, inline review comments,
-reviews and failing CI checks (read-only GitHub API). Its answer must quote its
+reviews and the PR's own CI results per commit (read-only GitHub API; nothing is
+built or run). Mechanical CI signals are computed for it: real build/test jobs
+failing on the last commit, whether they passed on an earlier commit of the PR,
+failures a later commit fixed, failing bot checks (ignored), hours from failure
+to close and other PRs referenced. Failing CI on a PR closed unmerged counts as
+evidence of `failing-test` unless the discussion explains it away; the rubric
+deliberately does not demand every signal, to keep the benchmark realistic. Its answer must quote its
 evidence verbatim from identified messages; quotes are checked mechanically and
 an answer with an unverifiable quote is invalid. The discussion is used only
 for labelling and is never given to NFV. Labels stay `inferred` until a person
@@ -34,17 +40,28 @@ from pathlib import Path
 
 from pr_mining import gh_json
 
-RUBRIC_VERSION = "closed-pr-2"
+RUBRIC_VERSION = "closed-pr-3"
 WRONG_CATEGORIES = ("functional-defect", "failing-test", "performance-regression", "security", "build-break",
                     "incorrect-approach", "other-wrong")
 NOT_WRONG_CATEGORIES = ("superseded", "duplicate", "stale", "unwanted", "withdrawn", "other")
 VERDICTS = {"wrong": WRONG_CATEGORIES, "not-wrong": NOT_WRONG_CATEGORIES, "unclear": ("unclear",)}
 MAX_BODY_CHARS = 4_000
+MAX_CI_COMMITS = 20
+# Checks that report on the PR rather than build or test it: review bots, audits, labelers and
+# agentic-workflow orchestration jobs (activation, safe outputs, hand-off, dispatch, ...).
+BOT_CHECK = re.compile(r"agent|audit|nfv|copilot|review|detect|verify|label|triage|\bcla\b|license|stale|"
+                       r"welcome|dependabot|codeql|semantic|title|activation|conclusion|safe_outputs|handoff|"
+                       r"mark-ready|dispatch|admission|repository_context", re.IGNORECASE)
+FAILED = ("failure", "timed_out")
+
+
+def is_bot_check(name) -> bool:
+    return bool(BOT_CHECK.search(name or ""))
 MAX_PROMPT_CHARS = 60_000
 _KIND = {"I": "issue-comment", "R": "review-comment", "V": "review", "K": "check-run"}
 
 SYSTEM = f"""You label pull requests that were closed without being merged, for a benchmark of
-code-review tools. From the discussion alone, decide whether the PR was WRONG: the change
+code-review tools. From the PR's discussion and its own CI results alone, decide whether the PR was WRONG: the change
 itself had a real problem that a careful reviewer should have rejected it for.
 
 verdict "wrong", with one category:
@@ -59,8 +76,23 @@ verdict "not-wrong", with one category: superseded, duplicate, stale, unwanted (
   wanted: scope, priorities, style), withdrawn (author withdrew it without a demonstrated problem), other
 verdict "unclear", category "unclear": the discussion does not establish why it was closed.
 
-Say "wrong" only when the discussion demonstrates the problem (a reviewer's concrete
-explanation, a failing check, a maintainer's statement). A bare "closing" is not enough.
+Say "wrong" when the discussion or the PR's own CI demonstrates the problem (a reviewer's
+concrete explanation, a maintainer's statement, or failing CI as below). A bare "closing" with
+nothing else is not enough.
+
+Failing CI (the PR's own check runs, summarised under "CI by commit" and "CI signals"):
+- A PR closed without merging while real build/test jobs fail on its last commit is evidence of
+  failing-test (or build-break): use confidence 3 for that alone, and 4-5 when it is
+  reinforced, e.g. the same jobs passed on an earlier commit of this PR (so this change broke
+  them), many independent jobs or platforms fail, it was closed soon after the failure, or a
+  message acknowledges the failure or calls the change wrong.
+- Lower it or choose another verdict when the discussion explains the failures away: the base
+  branch was already broken / failures are pre-existing or flaky, the PR was superseded or
+  carried into another PR (see referenced PRs), or a later commit of the PR fixed them
+  ("recovered").
+- Ignore failing bot checks (marked "(bot)"): reviews, audits, labelers.
+- do not require every signal: real projects rarely spell out why a red PR was closed, and the
+benchmark should include such PRs when the evidence points to the change.
 
 Answer with one JSON object and nothing else:
 {{"verdict": "wrong" | "not-wrong" | "unclear",
@@ -106,17 +138,58 @@ def collect_discussion(repo, number, gh=gh_json) -> dict:
                          "url": r.get("html_url"), "at": r.get("submitted_at"), "state": r.get("state"),
                          "commit": r.get("commit_id")})
     head = (pr.get("head") or {}).get("sha")
-    checks = (gh("api", f"repos/{repo}/commits/{head}/check-runs?per_page=100") or {}) if head else {}
-    failing = [c for c in (checks.get("check_runs") if isinstance(checks, dict) else []) or []
-               if c.get("conclusion") in ("failure", "timed_out")]
-    for i, c in enumerate(failing, 1):
-        messages.append({"id": f"K{i}", "author": "ci", "body": f"{c.get('name')}: {c.get('conclusion')}",
-                         "url": c.get("html_url"), "at": None, "commit": head})
-    return {"repository": repo, "number": number,
+    shas = [c["sha"] for c in commits][-MAX_CI_COMMITS:]
+    if head and head not in shas:
+        shas.append(head)
+    runs = {}
+    for sha in shas:
+        found = gh("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100") or {}
+        runs[sha] = [{"name": r.get("name") or "?", "conclusion": r.get("conclusion") or r.get("status"),
+                      "completed_at": r.get("completed_at"), "url": r.get("html_url"),
+                      "bot": is_bot_check(r.get("name"))}
+                     for r in (found.get("check_runs") if isinstance(found, dict) else None) or []]
+    k = 0
+    for sha in shas:
+        for r in runs[sha]:
+            if r["conclusion"] in FAILED and not r["bot"]:
+                k += 1
+                messages.append({"id": f"K{k}", "author": "ci", "body": f"{r['name']}: {r['conclusion']}",
+                                 "url": r["url"], "at": r["completed_at"], "commit": sha})
+    ci = ci_signals(shas, runs, pr.get("closed_at"), [pr.get("body") or ""] + [m["body"] for m in messages], number)
+    return {"repository": repo, "number": number, "ci": ci,
             "pr": {"title": pr.get("title") or "", "body": pr.get("body") or "", "author": _login(pr),
                    "url": pr.get("html_url"), "merged_at": pr.get("merged_at"), "closed_at": pr.get("closed_at"),
                    "head_sha": head, "base_sha": (pr.get("base") or {}).get("sha")},
             "commits": commits, "messages": messages}
+
+
+def _hours(start, end):
+    try:
+        a = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        b = datetime.fromisoformat(end.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    return round((b - a).total_seconds() / 3600, 1)
+
+
+def ci_signals(shas, runs, closed_at, texts, number) -> dict:
+    """Mechanical CI facts from the PR's own check runs, oldest commit first."""
+    last = shas[-1] if shas else None
+    real = {sha: {r["name"]: r for r in runs.get(sha, []) if not r["bot"]} for sha in shas}
+    head = real.get(last, {})
+    head_failing = sorted(n for n, r in head.items() if r["conclusion"] in FAILED)
+    earlier = [real[sha] for sha in shas[:-1]]
+    passed_earlier = sorted(n for n in head_failing if any(e.get(n, {}).get("conclusion") == "success" for e in earlier))
+    recovered = sorted(n for n, r in head.items() if r["conclusion"] == "success"
+                       and any(e.get(n, {}).get("conclusion") in FAILED for e in earlier))
+    bot_failing = sorted({r["name"] for r in runs.get(last, []) if r["bot"] and r["conclusion"] in FAILED})
+    times = [head[n]["completed_at"] for n in head_failing if head[n].get("completed_at")]
+    referenced = sorted({int(m) for text in texts for m in re.findall(r"(?:[\w.-]+/[\w.-]+)?#(\d+)\b", text or "")}
+                        - {number})
+    return {"head_failing": head_failing, "passed_earlier": passed_earlier, "recovered": recovered,
+            "bot_failing": bot_failing, "referenced_prs": referenced,
+            "hours_failure_to_close": _hours(min(times), closed_at) if times and closed_at else None,
+            "timeline": [{"sha": sha, "checks": runs.get(sha, [])} for sha in shas]}
 
 
 def build_prompt(discussion) -> str:
@@ -126,6 +199,20 @@ def build_prompt(discussion) -> str:
              f"Title: {pr['title']}", "Description:", _clip(pr["body"]) or "(empty)", "",
              "Commits (oldest first):"]
     parts += [f"- {c['sha']} {c['date'] or ''} {c['message']}" for c in discussion["commits"]] or ["(none)"]
+    ci = discussion.get("ci") or {}
+    parts += ["", "CI by commit (oldest first):"]
+    for entry in ci.get("timeline", []):
+        checks = ", ".join(f"{r['name']}={r['conclusion']}{' (bot)' if r['bot'] else ''}"
+                           for r in sorted(entry["checks"], key=lambda r: r["name"]))
+        parts.append(f"- {entry['sha'][:12]}: {checks or '(no checks)'}")
+    hours = ci.get("hours_failure_to_close")
+    parts += ["", "CI signals:",
+              f"- failing build/test jobs on the last commit: {', '.join(ci.get('head_failing') or []) or 'none'}",
+              f"- of those, passed on an earlier commit of this PR: {', '.join(ci.get('passed_earlier') or []) or 'none'}",
+              f"- failed earlier but pass on the last commit (recovered): {', '.join(ci.get('recovered') or []) or 'none'}",
+              f"- failing bot checks (ignore): {', '.join(ci.get('bot_failing') or []) or 'none'}",
+              f"- hours from failure to close: {hours:g}" if hours is not None else "- hours from failure to close: n/a",
+              f"- other PRs referenced: {', '.join('#%d' % n for n in ci.get('referenced_prs') or []) or 'none'}"]
     parts += ["", "Discussion messages:"]
     for m in discussion["messages"]:
         where = f" on {m['path']}:{m['line']}" if m.get("path") else ""
