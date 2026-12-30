@@ -21,7 +21,143 @@ repository. It never mines, clones, fetches or labels: datasets are produced
 by [`data/mining/real-prs`](../data/mining/real-prs/README.md) (or any tool
 that writes the format below).
 
+## How to run an evaluation
+
+The evaluation runs in phases. Each phase reads the dataset (read-only) and/or
+the output directory, and writes only to the output directory. Run every
+command from the repository root. In the commands below, `DS` is the dataset
+directory and `OUT` is the output directory; both must be outside the
+repository.
+
+| Phase | Command | Needs | Produces | Billable |
+|---|---|---|---|---|
+| 0. Setup (once) | see below | Python 3.11+, Git | virtualenv | no |
+| 1. Validate | `validate --dataset DS` | a prepared dataset | a report (exit status 1 on problems) | no |
+| 2. Plan | `plan --dataset DS --out OUT --model M` | phase 1 passing | `OUT/run-plan.sh` | no |
+| 3. Run NFV | `bash OUT/run-plan.sh` | phase 2; verifiers; Copilot inference | `OUT/runs/` | **yes** |
+| 4. Judge | `evaluate --dataset DS --out OUT --model J` | completed runs (or phase 3 running) | `OUT/judge/` | **yes** |
+| 5. Reproduce (optional) | by hand | refuted properties | `OUT/reproductions/<id>.json` | no |
+| 6. Score | `score --dataset DS --out OUT` | phase 3 (phases 4 and 5 add columns) | `OUT/scores/` | no |
+| 7. Monitor (any time) | `dashboard --dataset DS --out OUT` | a dataset | a web page | no |
+| 8. Calibrate (optional) | `human-sample`, `agreement` | phase 4 | `OUT/judge/human-labels*.jsonl`, `agreement.json` | no |
+
+All commands are `python -m evaluation.real_prs <command> ...`.
+
+**Phase 0: setup.** Install NFV and its workflow CLI into a virtualenv:
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+python -m pip install -e ".[inference]" -e "./workflow[local]"
+```
+
+Phases 1, 2 and 5 to 8 need only Python and Git. Phases 3 and 4 also need the following:
+
+- **Copilot inference access.** NFV and the judges call models through NFV's
+  pinned Copilot SDK, as the Copilot account signed in on this machine (or
+  `COPILOT_GITHUB_TOKEN`). If you launch from inside a Copilot CLI session,
+  unset `COPILOT_CLI_PATH`; an inherited newer CLI breaks the pinned SDK with
+  "SDK protocol version mismatch".
+- **Verifiers, for phase 3 only.** With `--runtime native` (the default) you
+  need the Dafny backend's Dafny 4.11.0 and Z3 4.12.1, either on `PATH` or
+  through `NFV_DAFNY_PATH` / `NFV_Z3_PATH`. The Lean backend needs its own
+  toolchain. Alternatively, plan with `--runtime docker --image <trusted image>`
+  and have Docker available.
+
+A small environment file keeps this repeatable:
+
+```bash
+# env.sh: source before phases 3 and 4
+export NFV_DAFNY_PATH=/path/to/dafny/dafny
+export NFV_Z3_PATH=/path/to/dafny/z3/bin/z3-4.12.1
+unset COPILOT_CLI_PATH
+```
+
+**Phase 1: validate the dataset.** You need a prepared dataset; the
+requirements are listed under [Dataset](#dataset) below.
+
+```bash
+python -m evaluation.real_prs validate --dataset DS
+```
+
+This checks the manifest, every case, the diff files, and that every base and
+head commit is in the dataset repository. Fix every problem it reports
+before going on.
+
+**Phase 2: plan the NFV runs.**
+
+```bash
+python -m evaluation.real_prs plan --dataset DS --out OUT --model <reviewer-model> \
+  [--backend dafny|lean] [--runtime docker --image <image>] [--cases <id> ...]
+```
+
+This writes `OUT/run-plan.sh` and never executes it. Cases marked
+`label_status: rejected` are left out.
+
+**Phase 3: run NFV.** Review the plan, then run it:
+
+```bash
+source env.sh && bash OUT/run-plan.sh
+```
+
+Each `start` launches an asynchronous, billable NFV review. Its run directory
+appears under `OUT/runs/<id>/`. To retry a failed case, rerun that case's
+`start` line; the newest run supersedes it.
+
+**Phase 4: judge.** Start this during phase 3 or after it:
+
+```bash
+(source env.sh && python -m evaluation.real_prs evaluate --dataset DS --out OUT \
+  --model <judge-model> [--once] [--parallel 4]) 2>&1 | tee -a OUT/judge/evaluate.log
+```
+
+As soon as a case's NFV run completes, all three judges run on it. The judge
+model must differ from the reviewer model unless you pass `--allow-same-model`.
+Rerun the command to retry answers that came back invalid.
+
+**Phase 5: reproduce refutations (optional, manual).** See
+[Reproducing counterexamples](#reproducing-counterexamples).
+
+**Phase 6: score.**
+
+```bash
+python -m evaluation.real_prs score --dataset DS --out OUT
+```
+
+This writes `OUT/scores/scores.json` and `scores.md`. Rerun it after any
+later phase.
+
+**Phase 7: monitor.**
+
+```bash
+python -m evaluation.real_prs dashboard --dataset DS --out OUT --port 8765
+```
+
+The page is live from phase 1 onward and shows progress and results as they
+arrive.
+
+**Phase 8: calibrate the judge against people (optional).** See
+[Calibrate against people](#judging-as-runs-complete).
+
 ## Dataset
+
+**This is the prerequisite of every phase.** The evaluation does not create
+datasets; produce one with `data/mining/real-prs` (`mine.py export`) or with
+your own tooling. A dataset must contain:
+
+| Item | Required | Requirement |
+|---|---|---|
+| `dataset.json` | yes | `format` must be `nfv-real-pr-dataset` and `version` must be `1`. It must have a `name`, an optional `description`, and `repositories`, which maps each `owner/name` used by a case to a path inside the dataset |
+| `repos/<name>/` | yes | A Git clone that is **not bare** (it needs no checkout) and contains each case's `base_sha` and `head_sha`, plus any evidence commits. Pin the commits with refs (the exporter uses `refs/nfv/<id>/...`) so that `git gc` keeps them. No network access is needed later |
+| `cases/<id>/case.json` | yes | A valid case: see [Case schema](#case-schema-casejson). `id` equals the directory name, and `repository` is listed in `dataset.json` |
+| `cases/<id>/<intent_file>` | yes | The intent NFV receives, normally `intent.md`; nonempty and at most 12,000 characters. It is the only description of the change that NFV sees |
+| `cases/<id>/change.diff` | yes | `git diff --no-ext-diff --no-textconv base head`, used by the dashboard and the coverage judge |
+| `cases/<id>/evidence/<i>.diff` | no | The diff of a buggy case's fix or revert evidence item `i`, linked from `defect.evidence[i].diff`. The coverage judge uses the first item's diff as the fix; without it, the judge works from the recorded defect alone |
+
+Ground-truth fields (`label`, `defect`) must be filled in, and `label_status`
+should be `confirmed` before results are reported. `inferred` labels are
+evaluated but are shown as unconfirmed.
+
+### Dataset layout
 
 A dataset is a self-contained, read-only directory:
 
@@ -39,13 +175,7 @@ A dataset is a self-contained, read-only directory:
 Repository paths must stay inside the dataset. The repository must not be
 bare: NFV reads it with `git -C`, which hosts with `safe.bareRepository=explicit`
 refuse for bare repositories. Nothing in the repository is built or run.
-
-```bash
-python -m evaluation.real_prs validate --dataset <dataset>
-```
-
-checks the manifest, every case, its diffs and that every base and head commit
-is in the dataset repository (`--skip-commit-check` skips the last).
+`validate --skip-commit-check` skips the commit check.
 
 ## Output directory
 

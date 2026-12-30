@@ -7,8 +7,43 @@ Produces the preprocessed datasets that the real-PR evaluation
 (`python -m evaluation.real_prs`, see [`evaluation/README.md`](../../../evaluation/README.md))
 consumes. The evaluation itself never mines, clones, fetches or labels.
 
-The miner gathers facts; people decide labels. Mining state lives in a
-**workspace outside this repository**:
+The miner gathers facts; people decide labels.
+
+## How to produce a dataset
+
+Mining runs in phases. Run every command from the repository root. In the
+commands below, `WS` is the mining workspace, `CLONE` is a clone of the
+target repository, and `DS` is the new dataset; all three must be outside
+the repository.
+
+| Phase | Command | Needs | Produces |
+|---|---|---|---|
+| 0. Setup (once) | see below | Python 3.11+, Git, `gh` | `CLONE` |
+| 1. Mine | `mine.py mine --workspace WS ...` | `CLONE`, `gh` signed in | `WS/candidates/candidates.json` |
+| 2. Draft | `mine.py draft --workspace WS ...` per chosen PR | phase 1 (to choose PRs), `CLONE`, `gh` | `WS/cases/<id>/` with `label_status: inferred` |
+| 3. Confirm labels | by hand | drafted cases | edited `case.json` and intent |
+| 4. Export | `mine.py export --workspace WS --clone owner/name=CLONE --out DS --name N` | `CLONE` containing every base, head and evidence commit; `gh` for PR evidence diffs | the dataset `DS` |
+| 5. Hand over | `python -m evaluation.real_prs validate --dataset DS` | phase 4 | the input to the [evaluation](../../../evaluation/README.md) |
+
+None of these phases calls a model or spends inference credits.
+
+**Phase 0: setup.**
+
+No package installation is needed. `mine.py` uses only the standard library
+and this repository's `evaluation.real_prs` case schema, which it finds by
+itself.
+
+```bash
+gh auth login                                            # read-only GitHub API access is enough
+git clone https://github.com/<owner>/<name>.git CLONE    # full history, not --depth
+```
+
+You may set `CLONE/.git/info/attributes` to `*.cpp diff=cpp` (and similar for
+other languages) so that function names appear in hunk headers; this improves
+the defect-location candidates. The clone is only read by `git` and is never
+built or run.
+
+The mining workspace holds the mutable, human-curated state:
 
 ```
 <workspace>/
@@ -17,9 +52,11 @@ The miner gathers facts; people decide labels. Mining state lives in a
   cases/<id>/intent.md        intent NFV will receive
 ```
 
-Commands run from the repository root; `mine` and `draft` use the read-only
-GitHub API through `gh` and local `git` on an existing clone (no repository
-code is executed).
+`mine` and `draft` use the read-only GitHub API through `gh` and local `git`
+on the clone. `draft` also fetches `pull/N/head` into the clone, so PR head
+commits, including those from forks, are available to `export`.
+
+### Phase details
 
 1. **Mine candidates:**
    ```bash
@@ -51,7 +88,9 @@ code is executed).
    *changes requested* as head. Every draft has `label_status: inferred`.
 3. **Confirm by hand:** check the evidence, write the one-sentence violated
    property, fix the location, remove leaked hindsight from `intent.md`, and set
-   `label_status` to `confirmed` (or `rejected`).
+   `label_status` to `confirmed` (or `rejected`). Rejected cases are exported
+   but are not evaluated. Keep the intent to what was known when the change
+   was made: it is the only description of the change that NFV sees.
 4. **Export the dataset:**
    ```bash
    python data/mining/real-prs/mine.py export --workspace <ws> --clone Z3Prover/z3=<clone> \
