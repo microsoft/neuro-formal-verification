@@ -15,6 +15,7 @@ Nothing else is served, nothing is written, and no NFV or judge work runs.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,9 +45,24 @@ def _progress_from_logs(run_dir: Path):
     return latest
 
 
+def _github_url(repository, ref):
+    """Link `#N` to a pull request and a full SHA to a commit; other refs stay text."""
+    base = f"https://github.com/{repository}"
+    if re.fullmatch(r"#\d+", ref):
+        return f"{base}/pull/{ref[1:]}"
+    if re.fullmatch(r"[0-9a-f]{40}", ref):
+        return f"{base}/commit/{ref}"
+    return None
+
+
 def _case_row(case, data_dir: Path) -> dict:
+    repo = case["repository"]
+    evidence = [{"kind": e["kind"], "ref": e["ref"], "url": _github_url(repo, e["ref"])}
+                for e in (case.get("defect") or {}).get("evidence", [])]
     row = {"case_id": case["id"], "label": case["label"], "source": case["source"],
            "review_status": case["review_status"], "pr": case.get("pr"),
+           "pr_url": f"https://github.com/{repo}/pull/{case['pr']}" if case.get("pr") else None,
+           "evidence": evidence,
            "title": (case.get("provenance") or {}).get("title"),
            "run_id": None, "status": "not started", "phase": None, "updated_at": None,
            "properties_completed": 0, "properties_total": None, "outcomes": {}, "diagnostic": None}
@@ -125,7 +141,44 @@ def collect_state(data_dir) -> dict:
             "data_dir": str(data_dir), "dataset": dataset, "nfv": nfv, "judge": judge, "results": results}
 
 
-PAGE = """<!doctype html>
+VIEW_JS = r"""const COLUMNS=[
+ {key:'case_id',label:'Case'},
+ {key:'pr',label:'PR / evidence'},
+ {key:'label',label:'Label',facet:true},
+ {key:'source',label:'Source',facet:true},
+ {key:'review_status',label:'Review',facet:true},
+ {key:'status',label:'Status',facet:true},
+ {key:'phase',label:'Phase',facet:true},
+ {key:'progress',label:'Properties'},
+ {key:'outcomes',label:'Outcomes'},
+ {key:'updated_at',label:'Updated'}];
+function outcomeText(o){return Object.entries(o||{}).map(([k,v])=>k+': '+v).join(', ');}
+function facetValue(r,key){const v=r[key]; return v===null||v===undefined||v===''?'(none)':String(v);}
+function sortValue(r,key){
+ if(key==='progress') return r.properties_total?r.properties_completed/r.properties_total:null;
+ if(key==='outcomes') return outcomeText(r.outcomes)||null;
+ const v=r[key]; return v===null||v===undefined||v===''?null:v;}
+function searchText(r){
+ return [r.case_id,r.title,r.pr===null||r.pr===undefined?'':'#'+r.pr,r.label,r.source,r.review_status,r.status,
+  r.phase,outcomeText(r.outcomes),...(r.evidence||[]).map(e=>e.kind+' '+e.ref)]
+  .filter(x=>x!==null&&x!==undefined).join(' ').toLowerCase();}
+const COLLATOR=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+function compareValues(a,b){return typeof a==='number'&&typeof b==='number'?a-b:COLLATOR.compare(String(a),String(b));}
+// Filter by every selected facet and the search text, then sort; missing values always go last.
+function viewRows(rows,view){
+ view=view||{}; const filters=view.filters||{}; const text=(view.text||'').trim().toLowerCase();
+ const out=rows.map((r,i)=>[r,i]).filter(([r])=>
+  Object.entries(filters).every(([k,v])=>!v||facetValue(r,k)===v)&&(!text||searchText(r).includes(text)));
+ if(view.sort){
+  const dir=view.dir===-1?-1:1;
+  out.sort(([a,ia],[b,ib])=>{const x=sortValue(a,view.sort),y=sortValue(b,view.sort);
+   if(x===null&&y===null) return ia-ib; if(x===null) return 1; if(y===null) return -1;
+   return dir*compareValues(x,y)||ia-ib;});}
+ return out.map(([r])=>r);}
+"""
+
+
+PAGE_TEMPLATE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>NFV real-PR experiment</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
@@ -138,6 +191,12 @@ PAGE = """<!doctype html>
  table{border-collapse:collapse;background:#fff;width:100%;font-size:13px}
  th,td{border:1px solid #d0d7de;padding:6px 8px;text-align:left;vertical-align:top}
  th{background:#eef1f4}
+ a{color:#0969da}
+ .controls{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+ .controls input{padding:5px 8px;width:320px;border:1px solid #d0d7de;border-radius:6px}
+ .controls button{padding:4px 10px;border:1px solid #d0d7de;border-radius:6px;background:#fff;cursor:pointer}
+ th button.sort{background:none;border:0;padding:0;font:inherit;font-weight:600;cursor:pointer;color:inherit}
+ th select{font-size:12px;max-width:150px;margin-top:4px}
  .bar{background:#eaeef2;border-radius:4px;height:10px;width:140px;overflow:hidden;display:inline-block;vertical-align:middle}
  .bar span{display:block;height:100%;background:#2da44e}
  .s-completed{color:#1a7f37;font-weight:600} .s-running{color:#9a6700;font-weight:600}
@@ -149,22 +208,80 @@ PAGE = """<!doctype html>
 <div class="muted" id="meta">loading...</div>
 <h2>Dataset</h2><div class="cards" id="dataset"></div><div id="dataset-extra"></div>
 <h2>NFV progress</h2><div class="cards" id="nfv-summary"></div><br>
-<table><thead><tr><th>Case</th><th>Label</th><th>Source</th><th>Review</th><th>Status</th><th>Phase</th>
-<th>Properties</th><th>Outcomes</th><th>Updated</th></tr></thead><tbody id="cases"></tbody></table>
+<div class="controls"><input id="search" type="search" placeholder="Search case, title, PR, evidence, outcome..." aria-label="Search cases">
+<button id="reset" type="button">Reset view</button><span class="muted" id="shown"></span></div>
+<table id="cases-table"><thead id="cases-head"></thead><tbody id="cases"></tbody></table>
 <h2>LLM judge</h2><div class="cards" id="judge"></div>
 <h2>Evaluation results</h2>
 <p class="note">NFV refutations are conditional MODEL refutations; only reproduction on the real code confirms a bug.
 LLM-judge metrics are separate and never change the mechanical metrics.</p>
 <div id="results"></div>
 <script>
+/*VIEW_JS*/
+let LAST=null;
+const VIEW={sort:null,dir:1,text:'',filters:{}};
+function loadView(){const q=new URLSearchParams(location.hash.slice(1));
+ VIEW.sort=q.get('sort'); VIEW.dir=q.get('dir')==='-1'?-1:1; VIEW.text=q.get('q')||'';
+ COLUMNS.filter(c=>c.facet).forEach(c=>{if(q.get('f.'+c.key)) VIEW.filters[c.key]=q.get('f.'+c.key);});}
+function saveView(){const q=new URLSearchParams();
+ if(VIEW.sort){q.set('sort',VIEW.sort); q.set('dir',String(VIEW.dir));} if(VIEW.text) q.set('q',VIEW.text);
+ Object.entries(VIEW.filters).forEach(([k,v])=>{if(v) q.set('f.'+k,v);});
+ history.replaceState(null,'',location.pathname+location.search+(q.toString()?'#'+q.toString():''));}
+function changed(){saveView(); if(LAST) renderCases(LAST.nfv.cases);}
+function buildHead(){
+ const head=document.getElementById('cases-head'); const top=document.createElement('tr'); const bottom=document.createElement('tr');
+ COLUMNS.forEach(c=>{
+  const th=document.createElement('th'); th.dataset.key=c.key;
+  const b=document.createElement('button'); b.type='button'; b.className='sort'; b.textContent=c.label;
+  b.title='Sort by '+c.label;
+  b.addEventListener('click',()=>{ // ascending -> descending -> original order
+   if(VIEW.sort!==c.key){VIEW.sort=c.key; VIEW.dir=1;} else if(VIEW.dir===1){VIEW.dir=-1;} else {VIEW.sort=null; VIEW.dir=1;}
+   changed();});
+  th.appendChild(b); top.appendChild(th);
+  const fc=document.createElement('th');
+  if(c.facet){const sel=document.createElement('select'); sel.id='f-'+c.key; sel.setAttribute('aria-label','Filter '+c.label);
+   sel.addEventListener('change',()=>{VIEW.filters[c.key]=sel.value; changed();}); fc.appendChild(sel);}
+  bottom.appendChild(fc);});
+ head.appendChild(top); head.appendChild(bottom);
+ const search=document.getElementById('search'); search.value=VIEW.text;
+ search.addEventListener('input',()=>{VIEW.text=search.value; changed();});
+ document.getElementById('reset').addEventListener('click',()=>{VIEW.sort=null; VIEW.dir=1; VIEW.text=''; VIEW.filters={};
+  search.value=''; changed();});}
+function updateHead(rows){
+ document.querySelectorAll('#cases-head th[data-key]').forEach(th=>{const key=th.dataset.key; const b=th.querySelector('button');
+  const col=COLUMNS.find(c=>c.key===key); const active=VIEW.sort===key;
+  th.setAttribute('aria-sort',active?(VIEW.dir===1?'ascending':'descending'):'none');
+  b.textContent=col.label+(active?(VIEW.dir===1?' \u25B2':' \u25BC'):'');});
+ COLUMNS.filter(c=>c.facet).forEach(c=>{const sel=document.getElementById('f-'+c.key); const current=VIEW.filters[c.key]||'';
+  const values=[...new Set(rows.map(r=>facetValue(r,c.key)))]; if(current&&!values.includes(current)) values.push(current);
+  values.sort((a,b)=>COLLATOR.compare(a,b)); const wanted=['',...values];
+  if(sel.options.length!==wanted.length||wanted.some((v,i)=>sel.options[i].value!==v)){
+   while(sel.firstChild) sel.removeChild(sel.firstChild);
+   wanted.forEach(v=>{const o=document.createElement('option'); o.value=v; o.textContent=v===''?'all':v; sel.appendChild(o);});}
+  sel.value=current;});}
 function el(tag, text, cls){const e=document.createElement(tag); if(text!==undefined&&text!==null) e.textContent=String(text); if(cls) e.className=cls; return e;}
 function clear(id){const n=document.getElementById(id); while(n.firstChild) n.removeChild(n.firstChild); return n;}
 function card(parent,label,value){const c=el('div',undefined,'card'); c.appendChild(el('b',value)); c.appendChild(el('span',label)); parent.appendChild(c);}
 function fmt(v){if(v===null||v===undefined) return 'n/a'; if(typeof v==='number'&&!Number.isInteger(v)) return v.toFixed(2); return String(v);}
 function kv(o){return Object.entries(o||{}).map(([k,v])=>k+': '+v).join(', ')||'-';}
+function link(text,url){if(typeof url==='string'&&url.startsWith('https://github.com/')){const a=el('a',text); a.href=url; a.target='_blank'; a.rel='noopener noreferrer'; return a;} return el('span',text);}
 function bar(done,total){const w=el('span'); const b=el('div',undefined,'bar'); const f=el('span'); f.style.width=(total?Math.min(100,100*done/total):0)+'%'; b.appendChild(f); w.appendChild(b); w.appendChild(el('span',' '+done+' / '+(total??'?'))); return w;}
 function table(parent,rows){const t=el('table'); const tb=el('tbody'); rows.forEach(([k,v])=>{const tr=el('tr'); tr.appendChild(el('th',k)); tr.appendChild(el('td',v)); tb.appendChild(tr);}); t.appendChild(tb); parent.appendChild(t);}
+function renderCases(rows){
+ updateHead(rows); const shown=viewRows(rows,VIEW);
+ document.getElementById('shown').textContent='Showing '+shown.length+' of '+rows.length+' cases';
+ const tb=clear('cases');
+ shown.forEach(r=>{const tr=el('tr'); const name=el('td'); name.appendChild(el('div',r.case_id)); if(r.title) name.appendChild(el('div',r.title,'muted'));
+  tr.appendChild(name); const pc=el('td');
+  if(r.pr_url){const d=el('div'); d.appendChild(link('PR #'+r.pr,r.pr_url)); pc.appendChild(d);} else pc.appendChild(el('div','-'));
+  (r.evidence||[]).forEach(e=>{const d=el('div',undefined,'muted'); d.appendChild(el('span',e.kind+': ')); d.appendChild(link(e.url&&e.ref.length===40?e.ref.slice(0,10):e.ref,e.url)); pc.appendChild(d);});
+  tr.appendChild(pc); tr.appendChild(el('td',r.label)); tr.appendChild(el('td',r.source)); tr.appendChild(el('td',r.review_status));
+  const st=el('td',r.status,'s-'+r.status.replace(' ','-')); if(r.diagnostic) st.appendChild(el('div',r.diagnostic,'err')); tr.appendChild(st);
+  tr.appendChild(el('td',r.phase||'-')); const pr=el('td'); if(r.run_id) pr.appendChild(bar(r.properties_completed,r.properties_total)); else pr.textContent='-'; tr.appendChild(pr);
+  tr.appendChild(el('td',kv(r.outcomes))); tr.appendChild(el('td',r.updated_at||'-')); tb.appendChild(tr);});
+}
 function render(s){
+ LAST=s;
  document.getElementById('meta').textContent='Experiment: '+s.data_dir+' | updated '+s.generated_at+' | refreshes every 5 s';
  const d=s.dataset, ds=clear('dataset');
  card(ds,'active cases',d.cases); card(ds,'buggy',d.by_label.buggy||0); card(ds,'clean',d.by_label.clean||0);
@@ -175,12 +292,7 @@ function render(s){
  const n=s.nfv, ns=clear('nfv-summary');
  const p=el('div',undefined,'card'); p.appendChild(el('b',n.properties.completed+' / '+n.properties.total)); p.appendChild(el('span','properties analysed')); ns.appendChild(p);
  ['not started','running','completed','skipped','failed','cancelled'].forEach(k=>{if(n.summary[k]) card(ns,k,n.summary[k]);});
- const tb=clear('cases');
- n.cases.forEach(r=>{const tr=el('tr'); const name=el('td'); name.appendChild(el('div',r.case_id)); if(r.title) name.appendChild(el('div',r.title,'muted'));
-  tr.appendChild(name); tr.appendChild(el('td',r.label)); tr.appendChild(el('td',r.source)); tr.appendChild(el('td',r.review_status));
-  const st=el('td',r.status,'s-'+r.status.replace(' ','-')); if(r.diagnostic) st.appendChild(el('div',r.diagnostic,'err')); tr.appendChild(st);
-  tr.appendChild(el('td',r.phase||'-')); const pr=el('td'); if(r.run_id) pr.appendChild(bar(r.properties_completed,r.properties_total)); else pr.textContent='-'; tr.appendChild(pr);
-  tr.appendChild(el('td',kv(r.outcomes))); tr.appendChild(el('td',r.updated_at||'-')); tb.appendChild(tr);});
+ renderCases(n.cases);
  const j=clear('judge'); card(j,'items',s.judge.items); card(j,'judged',s.judge.judged); card(j,'invalid answers',s.judge.errors);
  const res=clear('results'); const r=s.results;
  if(!r){res.appendChild(el('p','No NFV runs yet.','muted')); return;}
@@ -199,9 +311,11 @@ function render(s){
 }
 async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'}); render(await r.json());}
  catch(e){document.getElementById('meta').textContent='Dashboard unreachable: '+e;}}
-refresh(); setInterval(refresh,5000);
+loadView(); buildHead(); refresh(); setInterval(refresh,5000);
 </script></body></html>
 """
+
+PAGE = PAGE_TEMPLATE.replace("/*VIEW_JS*/", VIEW_JS)
 
 
 def make_server(data_dir, host="0.0.0.0", port=8765) -> ThreadingHTTPServer:

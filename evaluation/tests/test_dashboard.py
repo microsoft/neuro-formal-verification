@@ -2,6 +2,8 @@
 # Licensed under the MIT License.
 
 import json
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -58,6 +60,31 @@ class StateTests(unittest.TestCase):
         self.assertEqual(state["results"]["refutations"]["total"], 1)
         self.assertEqual(state["results"]["recall_location"], 0.5)
 
+    def test_case_rows_link_pr_and_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            defect = {**buggy_case()["defect"], "evidence": [
+                {"kind": "fix", "ref": "#1200"}, {"kind": "reverted", "ref": "d" * 40},
+                {"kind": "note", "ref": "bench discussion"}]}
+            write_case(tmp, buggy_case("b1", defect=defect))
+            write_case(tmp, clean_case("c1", pr=None))
+            rows = {r["case_id"]: r for r in dashboard.collect_state(tmp)["nfv"]["cases"]}
+        self.assertEqual(rows["b1"]["pr_url"], "https://github.com/Z3Prover/z3/pull/1001")
+        self.assertEqual(rows["b1"]["evidence"], [
+            {"kind": "fix", "ref": "#1200", "url": "https://github.com/Z3Prover/z3/pull/1200"},
+            {"kind": "reverted", "ref": "d" * 40, "url": "https://github.com/Z3Prover/z3/commit/" + "d" * 40},
+            {"kind": "note", "ref": "bench discussion", "url": None}])
+        self.assertIsNone(rows["c1"]["pr_url"])
+        self.assertEqual(rows["c1"]["evidence"], [])
+
+    def test_page_links_only_https_github(self):
+        self.assertIn("pr_url", dashboard.PAGE)
+        self.assertIn("https://github.com/", dashboard.PAGE)
+
+    def test_page_includes_sort_and_filter_controls(self):
+        self.assertIn(dashboard.VIEW_JS, dashboard.PAGE)
+        for marker in ('id="search"', "viewRows", "aria-sort"):
+            self.assertIn(marker, dashboard.PAGE)
+
     def test_invalid_case_is_reported_not_fatal(self):
         with tempfile.TemporaryDirectory() as tmp:
             write_case(tmp, buggy_case("b1"))
@@ -94,6 +121,55 @@ class StateTests(unittest.TestCase):
         self.assertEqual(state["dataset"]["candidates"]["pull_requests"], 50)
         self.assertEqual(state["dataset"]["candidates"]["eligible_by_kind"], {"fixed-later": 2, "reverted": 1})
         self.assertEqual(state["judge"], {"items": 2, "judged": 1, "errors": 1})
+
+
+class ViewLogicTests(unittest.TestCase):
+    """Runs the page's pure sort/filter code (`VIEW_JS`) under node."""
+
+    ROWS = [
+        {"case_id": "z3-2", "pr": 2, "title": "Fix bounds", "label": "buggy", "source": "fixed-later",
+         "review_status": "confirmed", "status": "running", "phase": "analyzing",
+         "properties_completed": 1, "properties_total": 4, "outcomes": {"refuted": 1},
+         "updated_at": "2026-12-30T10:00:00", "evidence": [{"kind": "fix", "ref": "#77"}]},
+        {"case_id": "z3-10", "pr": 10, "title": "Speed up mul", "label": "clean", "source": "clean",
+         "review_status": "needs-human-review", "status": "completed", "phase": "finished",
+         "properties_completed": 3, "properties_total": 3, "outcomes": {"verified": 3},
+         "updated_at": "2026-12-30T11:00:00", "evidence": []},
+        {"case_id": "z3-1", "pr": 1, "title": None, "label": "buggy", "source": "reverted",
+         "review_status": "confirmed", "status": "not started", "phase": None,
+         "properties_completed": 0, "properties_total": None, "outcomes": {},
+         "updated_at": None, "evidence": []},
+    ]
+
+    def view(self, view):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        script = (dashboard.VIEW_JS + "\nconst rows = " + json.dumps(self.ROWS) + ";\n"
+                  "process.stdout.write(JSON.stringify(viewRows(rows, " + json.dumps(view) +
+                  ").map(r => r.case_id)));\n")
+        result = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+        return json.loads(result.stdout)
+
+    def test_default_order_is_input_order(self):
+        self.assertEqual(self.view({}), ["z3-2", "z3-10", "z3-1"])
+
+    def test_sort_is_natural_and_reversible(self):
+        self.assertEqual(self.view({"sort": "case_id", "dir": 1}), ["z3-1", "z3-2", "z3-10"])
+        self.assertEqual(self.view({"sort": "case_id", "dir": -1}), ["z3-10", "z3-2", "z3-1"])
+
+    def test_numeric_progress_sort_puts_missing_last_both_ways(self):
+        self.assertEqual(self.view({"sort": "progress", "dir": 1}), ["z3-2", "z3-10", "z3-1"])
+        self.assertEqual(self.view({"sort": "progress", "dir": -1}), ["z3-10", "z3-2", "z3-1"])
+        self.assertEqual(self.view({"sort": "updated_at", "dir": -1}), ["z3-10", "z3-2", "z3-1"])
+
+    def test_column_filters_and_search_combine(self):
+        self.assertEqual(self.view({"filters": {"label": "buggy"}}), ["z3-2", "z3-1"])
+        self.assertEqual(self.view({"filters": {"label": "buggy", "status": "running"}}), ["z3-2"])
+        self.assertEqual(self.view({"text": "SPEED"}), ["z3-10"])
+        self.assertEqual(self.view({"text": "#77"}), ["z3-2"])
+        self.assertEqual(self.view({"text": "refuted", "filters": {"label": "clean"}}), [])
+        self.assertEqual(self.view({"filters": {"label": ""}}), ["z3-2", "z3-10", "z3-1"])
 
 
 class ServerTests(unittest.TestCase):
