@@ -135,9 +135,15 @@ def case_diff(data_dir, case_id, ref=None, *, clone=None, gh_diff=gh_pr_diff, li
         span = f"{case['base_sha'][:10]}..{case['head_sha'][:10]}"
         title = f"Reviewed change: PR #{case['pr']} ({span})" if case.get("pr") else f"Reviewed change ({span})"
         url = f"https://github.com/{repo}/pull/{case['pr']}/files" if case.get("pr") else None
+    intent = None
+    if not ref:
+        try:
+            intent = schema.read_intent(data_dir / "cases" / case_id, case)
+        except (schema.CaseError, OSError):
+            intent = None
     truncated = len(text) > limit
     return {"case_id": case_id, "ref": ref, "title": title, "url": url,
-            "diff": text[:limit], "truncated": truncated}
+            "diff": text[:limit], "truncated": truncated, "intent": intent}
 
 
 ARTIFACT_LIMIT = 2_000_000
@@ -409,6 +415,10 @@ PAGE_TEMPLATE = """<!doctype html>
  .modal-head button{font-size:18px;border:0;background:none;cursor:pointer}
  #diff-files{padding:6px 14px;border-bottom:1px solid #d0d7de;max-height:22vh;overflow:auto;font-size:12px}
  #diff-files button{border:0;background:none;color:#0969da;cursor:pointer;padding:0;font:inherit}
+ #diff-split{display:flex;flex:1;min-height:0}
+ #diff-intent{width:38%;overflow:auto;border-right:1px solid #d0d7de;padding:8px 14px;font-size:13px;background:#f6f8fa}
+ #diff-intent[hidden]{display:none} #diff-intent h4{margin:4px 0 0}
+ #diff-intent-text{white-space:pre-wrap;word-break:break-word;margin-top:8px;line-height:1.45}
  #diff-body{margin:0;overflow:auto;flex:1;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;padding:6px 0}
  .dl{display:block;padding:0 12px;white-space:pre}
  .da{background:#dafbe1} .dd{background:#ffebe9} .dh{background:#ddf4ff;color:#0550ae}
@@ -477,7 +487,9 @@ PAGE_TEMPLATE = """<!doctype html>
    <a id="diff-link" target="_blank" rel="noopener noreferrer" hidden>open on GitHub</a>
    <button id="diff-close" type="button" aria-label="Close diff">&times;</button></div>
   <div id="diff-files"></div>
-  <pre id="diff-body"></pre>
+  <div id="diff-split"><aside id="diff-intent" hidden><h4>Intent given to NFV</h4>
+   <div class="muted">PR title and description, verbatim</div><div id="diff-intent-text"></div></aside>
+   <pre id="diff-body"></pre></div>
  </div>
 </div>
 <div id="artifacts-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="art-title">
@@ -542,6 +554,7 @@ function renderDiff(result){
  const a=document.getElementById('diff-link');
  if(result.url&&result.url.startsWith('https://github.com/')){a.href=result.url; a.hidden=false;} else a.hidden=true;
  const body=clear('diff-body'), files=clear('diff-files'); const stats=[]; let current=null;
+ const intent=document.getElementById('diff-intent'); intent.hidden=!result.intent; document.getElementById('diff-intent-text').textContent=result.intent||'';
  result.diff.split('\\n').forEach(line=>{let cls='dl';
   if(line.startsWith('diff --git ')){cls+=' df'; const m=/ b\\/(.*)$/.exec(line); current={path:m?m[1]:line,add:0,del:0,id:'diff-file-'+stats.length}; stats.push(current);}
   else if(line.startsWith('@@')) cls+=' dh';
@@ -554,7 +567,7 @@ function renderDiff(result){
 async function openDiff(caseId,ref,opener){
  const token=++DIFF_TOKEN; DIFF_OPENER=opener||null; const modal=document.getElementById('diff-modal'); modal.hidden=false;
  document.getElementById('diff-title').textContent='Loading diff for '+caseId+'...'; document.getElementById('diff-link').hidden=true;
- clear('diff-files'); clear('diff-body'); document.getElementById('diff-close').focus();
+ clear('diff-files'); clear('diff-body'); document.getElementById('diff-intent').hidden=true; document.getElementById('diff-close').focus();
  const q=new URLSearchParams({case:caseId}); if(ref) q.set('ref',ref);
  try{const r=await fetch('/api/diff?'+q.toString(),{cache:'no-store'}); const j=await r.json();
   if(token!==DIFF_TOKEN) return; if(!r.ok) throw new Error(j.error||('HTTP '+r.status)); renderDiff(j);}

@@ -289,6 +289,10 @@ class DiffTests(unittest.TestCase):
         result = self.diff(self.fix)
         self.assertIn("Fix f again", result["diff"])
         self.assertIn("+  return 3;", result["diff"])
+        self.assertIsNone(result["intent"])
+
+    def test_reviewed_change_includes_the_intent_given_to_nfv(self):
+        self.assertEqual(self.diff()["intent"], "Make get_bound respect strict optima.")
 
     def test_pr_evidence_diff_uses_github_and_is_cached(self):
         self.assertIn("+fixed", self.diff("#77")["diff"])
@@ -340,7 +344,7 @@ class DiffTests(unittest.TestCase):
             server.server_close()
 
     def test_page_has_diff_modal(self):
-        for marker in ('id="diff-modal"', "/api/diff", "Escape"):
+        for marker in ('id="diff-modal"', "/api/diff", "Escape", 'id="diff-intent"'):
             self.assertIn(marker, dashboard.PAGE)
 
 

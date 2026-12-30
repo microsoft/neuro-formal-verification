@@ -291,7 +291,8 @@ five seconds while `run-plan.sh`, the judge and scoring run. It shows:
   the URL. **diff** buttons open the reviewed change (`git diff base head` in
   the local clone, `<data>/<repository name>` or `--clone`) or an evidence
   item (`git show` for a commit, `gh pr diff` for a PR) in a modal with a
-  per-file summary. **artifacts** buttons (cases with a run) open the run's
+  per-file summary; for the reviewed change, a side pane shows the case's
+  `intent.md` (the PR title and description, verbatim, as given to NFV). **artifacts** buttons (cases with a run) open the run's
   files in a modal: properties in report order with their outcome badge, the
   property text, location and formalized clauses, and each property's files
   with the outcome, final Dafny model and verifier output first. JSON is shown
