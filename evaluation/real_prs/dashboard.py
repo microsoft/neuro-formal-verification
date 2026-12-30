@@ -273,8 +273,8 @@ function renderCases(rows){
  const tb=clear('cases');
  shown.forEach(r=>{const tr=el('tr'); const name=el('td'); name.appendChild(el('div',r.case_id)); if(r.title) name.appendChild(el('div',r.title,'muted'));
   tr.appendChild(name); const pc=el('td');
-  if(r.pr_url){const d=el('div'); d.appendChild(link('PR #'+r.pr,r.pr_url)); pc.appendChild(d);} else pc.appendChild(el('div','-'));
-  (r.evidence||[]).forEach(e=>{const d=el('div',undefined,'muted'); d.appendChild(el('span',e.kind+': ')); d.appendChild(link(e.url&&e.ref.length===40?e.ref.slice(0,10):e.ref,e.url)); pc.appendChild(d);});
+  if(r.pr_url){const d=el('div'); d.appendChild(el('span','reviewed: ')); d.appendChild(link('PR #'+r.pr,r.pr_url)); pc.appendChild(d);} else pc.appendChild(el('div','-'));
+  (r.evidence||[]).forEach(e=>{const d=el('div',undefined,'muted'); d.appendChild(el('span',e.kind.replace(/-/g,' ')+': ')); d.appendChild(link(e.url&&e.ref.length===40?e.ref.slice(0,10):e.ref,e.url)); pc.appendChild(d);});
   tr.appendChild(pc); tr.appendChild(el('td',r.label)); tr.appendChild(el('td',r.source)); tr.appendChild(el('td',r.review_status));
   const st=el('td',r.status,'s-'+r.status.replace(' ','-')); if(r.diagnostic) st.appendChild(el('div',r.diagnostic,'err')); tr.appendChild(st);
   tr.appendChild(el('td',r.phase||'-')); const pr=el('td'); if(r.run_id) pr.appendChild(bar(r.properties_completed,r.properties_total)); else pr.textContent='-'; tr.appendChild(pr);

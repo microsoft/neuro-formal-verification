@@ -98,7 +98,7 @@ def cmd_draft(args):
             fix = miner.git(clone, "diff", "--no-ext-diff", "--no-textconv", head, pr["head"]["sha"])
         elif args.fix_ref:
             fix = miner.ref_diff(repo, clone, args.fix_ref)
-            evidence.append({"kind": "fix", "ref": args.fix_ref})
+            evidence.append(miner.fix_evidence(args.source, args.fix_ref))
         else:
             fix = ""
         locations = miner.defect_locations(change, fix) if fix else []

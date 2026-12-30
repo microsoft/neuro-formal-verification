@@ -172,6 +172,11 @@ class CleanOrderTests(unittest.TestCase):
 
 
 class IntentTests(unittest.TestCase):
+    def test_fix_evidence_kind_follows_the_case_source(self):
+        self.assertEqual(miner.fix_evidence("reverted", "#5"), {"kind": "reverted-by", "ref": "#5"})
+        self.assertEqual(miner.fix_evidence("fixed-later", "#5"), {"kind": "fixed-by", "ref": "#5"})
+        self.assertEqual(miner.fix_evidence("rejected", "abc"), {"kind": "fixed-by", "ref": "abc"})
+
     def test_intent_from_pr_strips_html_comments_and_bounds_size(self):
         text = miner.intent_from_pr("Title", "<!-- template -->Body " + "x" * 20000)
         self.assertTrue(text.startswith("Title\n\nBody"))

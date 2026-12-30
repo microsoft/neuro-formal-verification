@@ -212,6 +212,11 @@ def clean_pool(candidates, *, before=None, order="oldest") -> list[dict]:
     return sorted(pool, key=lambda c: c["merged_at"], reverse=order == "newest")
 
 
+def fix_evidence(source, ref) -> dict:
+    """Evidence entry for the later change that reverted or fixed the reviewed change."""
+    return {"kind": "reverted-by" if source == "reverted" else "fixed-by", "ref": ref}
+
+
 def intent_from_pr(title, body) -> str:
     body = re.sub(r"<!--.*?-->", "", body or "", flags=re.DOTALL).strip()
     text = title.strip() + (f"\n\n{body}" if body else "")
