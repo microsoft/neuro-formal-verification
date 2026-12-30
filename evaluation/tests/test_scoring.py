@@ -24,6 +24,12 @@ class RunSelectionTests(unittest.TestCase):
             self.assertEqual(scoring.latest_run(tmp).name, "2" * 32)
             self.assertIsNone(scoring.latest_run(Path(tmp) / "missing"))
 
+    def test_newer_retry_wins_over_older_failure_when_nothing_completed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_run(tmp, "1" * 32, status="failed", updated_at="2026-12-01T00:00:00+00:00")
+            write_run(tmp, "2" * 32, status="running", updated_at="2026-12-02T00:00:00+00:00")
+            self.assertEqual(scoring.latest_run(tmp).name, "2" * 32)
+
 
 class CaseScoreTests(unittest.TestCase):
     def test_refutation_at_defect_location_is_a_hit(self):

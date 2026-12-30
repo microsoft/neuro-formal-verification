@@ -5,19 +5,23 @@
 
 `python -m evaluation.real_prs dashboard --data <dir> [--host 0.0.0.0] [--port 8765]`
 
-Serves one page, `/api/state` and `/api/diff`. The state is recomputed from the
+Serves one page, `/api/state`, `/api/diff`, `/api/artifacts` and `/api/artifact`. The state is recomputed from the
 experiment directory on every request: dataset statistics, NFV progress per
 case (from each run's `status.json`, `property_completed` log events and the
 incremental `report.json`), LLM-judge progress and live evaluation results.
 `/api/diff` shows a case's reviewed change (`git diff base head` in the local
 clone, which only reads Git objects) or one of its recorded fix/revert
-evidence items (`git show` of a commit, or read-only `gh pr diff`). Nothing
+evidence items (`git show` of a commit, or read-only `gh pr diff`).
+`/api/artifacts` lists the files of one NFV run of a case and its property
+summaries; `/api/artifact` returns the text of one listed file (symlinks are
+never listed or followed, so nothing outside the run directory is served). Nothing
 else is served, nothing is written, and no NFV or judge work runs.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from collections import Counter
@@ -135,6 +139,92 @@ def case_diff(data_dir, case_id, ref=None, *, clone=None, gh_diff=gh_pr_diff, li
     truncated = len(text) > limit
     return {"case_id": case_id, "ref": ref, "title": title, "url": url,
             "diff": text[:limit], "truncated": truncated}
+
+
+ARTIFACT_LIMIT = 2_000_000
+PROPERTY_FIELDS = ("id", "status", "property", "path", "lines", "quote", "purpose", "origin", "formalized")
+
+
+def _run_dirs(data_dir: Path, case_id) -> list:
+    if not isinstance(case_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", case_id) \
+            or not (data_dir / "cases" / case_id).is_dir():
+        raise KeyError(f"unknown case {case_id!r}")
+    root = data_dir / "runs" / case_id
+    runs = [d for d in root.iterdir() if re.fullmatch(r"[0-9a-f]{32}", d.name) and not d.is_symlink()
+            and (d / "status.json").is_file()] if root.is_dir() else []
+    if not runs:
+        raise KeyError(f"case {case_id!r} has no NFV run")
+    return runs
+
+
+def _run_files(run_dir: Path) -> list:
+    """Regular files inside the run directory; symlinks are never followed or listed."""
+    files, pending = [], [run_dir]
+    while pending:
+        for entry in sorted(pending.pop().iterdir()):
+            if entry.is_symlink():
+                continue
+            if entry.is_dir():
+                pending.append(entry)
+            elif entry.is_file():
+                files.append({"path": entry.relative_to(run_dir).as_posix(), "size": entry.stat().st_size})
+    return sorted(files, key=lambda f: f["path"])
+
+
+def _select_run(data_dir: Path, case_id, run_id):
+    runs = _run_dirs(data_dir, case_id)
+    if run_id is None:
+        return runs, scoring.latest_run(data_dir / "runs" / case_id)
+    for directory in runs:
+        if directory.name == run_id:
+            return runs, directory
+    raise KeyError(f"unknown run {run_id!r} for case {case_id!r}")
+
+
+def run_artifacts(data_dir, case_id, run_id=None) -> dict:
+    """The files NFV wrote for one run of a case (default: the run the table shows).
+
+    KeyError: unknown case, a case without runs, or a run ID not belonging to the case.
+    """
+    data_dir = Path(data_dir)
+    runs, run_dir = _select_run(data_dir, case_id, run_id)
+    listed = []
+    for directory in runs:
+        try:
+            status = json.loads((directory / "status.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            status = {}
+        listed.append({"run_id": directory.name, "status": status.get("status", "unknown"),
+                       "updated_at": status.get("updated_at") or ""})
+    listed.sort(key=lambda r: r["updated_at"], reverse=True)
+    report, properties = run_dir / "evidence" / "report.json", []
+    if report.is_file():
+        try:
+            properties = [{k: p.get(k) for k in PROPERTY_FIELDS}
+                          for p in json.loads(report.read_text(encoding="utf-8")).get("properties", [])]
+        except (OSError, ValueError):
+            properties = []  # report.json is rewritten while a run is in progress
+    return {"case_id": case_id, "run_id": run_dir.name, "runs": listed, "files": _run_files(run_dir),
+            "properties": properties}
+
+
+def read_artifact(data_dir, case_id, run_id, path, *, limit=ARTIFACT_LIMIT) -> dict:
+    """Text of one listed artifact file of a run, truncated at `limit` bytes.
+
+    KeyError: unknown case or run, or a path that is not a listed regular file of the run.
+    """
+    data_dir = Path(data_dir)
+    if not isinstance(run_id, str):
+        raise KeyError("a run ID is required")
+    _, run_dir = _select_run(data_dir, case_id, run_id)
+    if path not in {f["path"] for f in _run_files(run_dir)}:
+        raise KeyError(f"unknown artifact {path!r}")
+    descriptor = os.open(run_dir / path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(descriptor, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        data = handle.read(limit + 1)
+    return {"case_id": case_id, "run_id": run_id, "path": path, "size": size,
+            "text": data[:limit].decode("utf-8", errors="replace"), "truncated": len(data) > limit}
 
 
 def _case_row(case, data_dir: Path) -> dict:
@@ -258,6 +348,27 @@ function viewRows(rows,view){
    if(x===null&&y===null) return ia-ib; if(x===null) return 1; if(y===null) return -1;
    return dir*compareValues(x,y)||ia-ib;});}
  return out.map(([r])=>r);}
+function artifactKind(path){const m=/\.([a-z]+)$/.exec(path);
+ return ({json:'json',dfy:'dafny',md:'markdown',log:'log',lean:'lean'})[m&&m[1]]||'text';}
+// Most informative files first: the outcome, the checked Dafny model and verifier output, then the model's work.
+const RUN_FILES=['evidence/comment.md','evidence/report.json','evidence/extraction.json','evidence/proposals.json',
+ 'status.json','run.json'];
+const PROPERTY_FILES=['finding.json','verified.json','failure.json','verification/model.dfy',
+ 'verification/verifier.json','translation.json','source-context.json','model-transcript.json'];
+function byPriority(order,name){return (a,b)=>{const x=order.indexOf(name(a)),y=order.indexOf(name(b));
+ return (x<0?order.length:x)-(y<0?order.length:y)||COLLATOR.compare(name(a),name(b));};}
+// Run-level files, then one group per property directory `evidence/<id>/`, in report order.
+function groupArtifacts(files,properties){
+ const run={key:'run',title:'Run',files:[]}, groups=new Map();
+ (properties||[]).forEach((p,i)=>groups.set(p.id,{key:p.id,title:'P'+(i+1),status:p.status,property:p.property,
+  formalized:p.formalized,path:p.path,lines:p.lines,purpose:p.purpose,files:[]}));
+ files.forEach(f=>{const m=/^evidence\/([^/]+)\/(.+)$/.exec(f.path);
+  if(!m){run.files.push(f); return;}
+  if(!groups.has(m[1])) groups.set(m[1],{key:m[1],title:m[1],status:'in progress',files:[]});
+  groups.get(m[1]).files.push(f);});
+ run.files.sort(byPriority(RUN_FILES,f=>f.path));
+ groups.forEach((g,id)=>g.files.sort(byPriority(PROPERTY_FILES,f=>f.path.slice(('evidence/'+id+'/').length))));
+ return [run,...groups.values()];}
 """
 
 
@@ -302,6 +413,20 @@ PAGE_TEMPLATE = """<!doctype html>
  .dl{display:block;padding:0 12px;white-space:pre}
  .da{background:#dafbe1} .dd{background:#ffebe9} .dh{background:#ddf4ff;color:#0550ae}
  .df{background:#f6f8fa;font-weight:600;border-top:1px solid #d0d7de;margin-top:8px}
+ #art-body{display:flex;flex:1;min-height:0}
+ #art-side{width:340px;overflow:auto;border-right:1px solid #d0d7de;padding:8px 10px;font-size:12px}
+ #art-side .group{margin-bottom:10px} #art-side .group>div{margin:2px 0}
+ #art-side button.file{display:block;border:0;background:none;color:#0969da;cursor:pointer;padding:1px 0 1px 10px;font:inherit;text-align:left;word-break:break-all}
+ #art-side button.file.active{font-weight:700;color:#1f2328;background:#ddf4ff}
+ #art-main{flex:1;display:flex;flex-direction:column;min-width:0}
+ #art-path{padding:6px 12px;border-bottom:1px solid #d0d7de;font-size:12px}
+ #art-view{flex:1;overflow:auto;padding:8px 12px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
+ #art-view pre{margin:0;white-space:pre-wrap;word-break:break-word}
+ .jt details{margin-left:14px} .jt summary{cursor:pointer;color:#57606a} .jt .jk{color:#0550ae}
+ .jt .jrow{margin-left:14px} .jt .js{color:#0a3069} .jt .jn{color:#953800} .jt pre.js{background:#f6f8fa;border:1px solid #eaeef2;border-radius:4px;padding:4px 6px;margin:2px 0 4px 14px}
+ .ps{display:inline-block;padding:0 6px;border-radius:10px;font-size:11px;font-weight:600;border:1px solid #d0d7de;background:#f6f8fa;margin-left:6px}
+ .ps-refuted{background:#ffebe9;color:#a40e26;border-color:#ff8182} .ps-verified{background:#dafbe1;color:#116329;border-color:#4ac26b}
+ .ps-resources-exhausted,.ps-in-progress{background:#fff8c5;color:#7d4e00;border-color:#d4a72c}
  .bar{background:#eaeef2;border-radius:4px;height:10px;width:140px;overflow:hidden;display:inline-block;vertical-align:middle}
  .bar span{display:block;height:100%;background:#2da44e}
  .s-completed{color:#1a7f37;font-weight:600} .s-running{color:#9a6700;font-weight:600}
@@ -328,6 +453,15 @@ LLM-judge metrics are separate and never change the mechanical metrics.</p>
    <button id="diff-close" type="button" aria-label="Close diff">&times;</button></div>
   <div id="diff-files"></div>
   <pre id="diff-body"></pre>
+ </div>
+</div>
+<div id="artifacts-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="art-title">
+ <div class="modal-box">
+  <div class="modal-head"><b id="art-title"></b><span class="spacer"></span>
+   <label class="muted">run <select id="art-run" aria-label="NFV run"></select></label>
+   <button id="art-close" type="button" aria-label="Close artifacts">&times;</button></div>
+  <div id="art-body"><div id="art-side"></div>
+   <div id="art-main"><div id="art-path" class="muted"></div><div id="art-view"></div></div></div>
  </div>
 </div>
 <script>
@@ -405,6 +539,64 @@ function closeDiff(){DIFF_TOKEN++; document.getElementById('diff-modal').hidden=
 function initDiff(){document.getElementById('diff-close').addEventListener('click',closeDiff);
  document.getElementById('diff-modal').addEventListener('click',e=>{if(e.target.id==='diff-modal') closeDiff();});
  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.getElementById('diff-modal').hidden) closeDiff();});}
+let ART={token:0,fileToken:0,caseId:null,runId:null,opener:null};
+function statusBadge(status){return el('span',status||'unknown','ps ps-'+String(status||'unknown').replace(/ /g,'-'));}
+function jsonTree(value,key,depth){
+ const isObj=value!==null&&typeof value==='object';
+ if(!isObj){const row=el('div',undefined,'jrow');
+  if(key!==null) row.appendChild(el('span',key+': ','jk'));
+  if(typeof value==='string'&&value.indexOf(String.fromCharCode(10))>=0){row.appendChild(el('pre',value,'js'));}
+  else row.appendChild(el('span',JSON.stringify(value),typeof value==='string'?'js':'jn'));
+  return row;}
+ const entries=Array.isArray(value)?value.map((v,i)=>[String(i),v]):Object.entries(value);
+ const d=el('details'); d.open=depth<2;
+ d.appendChild(el('summary',(key!==null?key+': ':'')+(Array.isArray(value)?'['+entries.length+']':'{'+entries.length+'}')));
+ entries.forEach(([k,v])=>d.appendChild(jsonTree(v,k,depth+1))); return d;}
+function renderArtifact(a){
+ document.getElementById('art-path').textContent=a.path+' ('+a.size+' bytes'+(a.truncated?', truncated':'')+')';
+ const view=clear('art-view'); const kind=artifactKind(a.path);
+ if(kind==='json'&&!a.truncated){try{const t=el('div',undefined,'jt'); t.appendChild(jsonTree(JSON.parse(a.text),null,0)); view.appendChild(t); return;}catch(e){}}
+ view.appendChild(el('pre',a.text));}
+async function openArtifact(path,button){
+ const token=++ART.fileToken; document.querySelectorAll('#art-side button.file').forEach(b=>b.classList.toggle('active',b===button));
+ document.getElementById('art-path').textContent='Loading '+path+'...'; clear('art-view');
+ const q=new URLSearchParams({case:ART.caseId,run:ART.runId,path:path});
+ try{const r=await fetch('/api/artifact?'+q.toString(),{cache:'no-store'}); const j=await r.json();
+  if(token!==ART.fileToken) return; if(!r.ok) throw new Error(j.error||('HTTP '+r.status)); renderArtifact(j);}
+ catch(e){if(token!==ART.fileToken) return; clear('art-view').appendChild(el('div',String(e.message||e),'err'));}}
+function renderArtifacts(result){
+ ART.runId=result.run_id;
+ document.getElementById('art-title').textContent='NFV artifacts: '+result.case_id;
+ const sel=document.getElementById('art-run'); while(sel.firstChild) sel.removeChild(sel.firstChild);
+ result.runs.forEach(r=>{const o=el('option',r.run_id.slice(0,8)+' '+r.status+' '+(r.updated_at||'')); o.value=r.run_id; sel.appendChild(o);});
+ sel.value=result.run_id;
+ const side=clear('art-side'); let first=null;
+ groupArtifacts(result.files,result.properties).forEach(g=>{
+  const box=el('div',undefined,'group'); const head=el('div'); head.appendChild(el('b',g.title));
+  if(g.key!=='run') head.appendChild(statusBadge(g.status)); box.appendChild(head);
+  if(g.property) box.appendChild(el('div',g.property));
+  if(g.path) box.appendChild(el('div',g.path+(g.lines&&g.lines.length?':'+g.lines.join('-'):'')+(g.purpose?' ('+g.purpose.replace(/_/g,' ')+')':''),'muted'));
+  (g.formalized||[]).forEach(f=>box.appendChild(el('div','formalized: '+f,'muted')));
+  g.files.forEach(f=>{const b=el('button',g.key==='run'?f.path:f.path.slice(('evidence/'+g.key+'/').length),'file'); b.type='button';
+   b.title=f.path+' ('+f.size+' bytes)'; b.addEventListener('click',()=>openArtifact(f.path,b)); box.appendChild(b);
+   if(!first) first=[f.path,b];});
+  side.appendChild(box);});
+ if(first) openArtifact(first[0],first[1]); else document.getElementById('art-path').textContent='No artifacts yet.';}
+async function openArtifacts(caseId,runId,opener){
+ const token=++ART.token; ART.caseId=caseId; if(opener) ART.opener=opener;
+ document.getElementById('artifacts-modal').hidden=false; document.getElementById('art-close').focus();
+ document.getElementById('art-title').textContent='Loading artifacts for '+caseId+'...'; clear('art-side'); clear('art-view');
+ document.getElementById('art-path').textContent='';
+ const q=new URLSearchParams({case:caseId}); if(runId) q.set('run',runId);
+ try{const r=await fetch('/api/artifacts?'+q.toString(),{cache:'no-store'}); const j=await r.json();
+  if(token!==ART.token) return; if(!r.ok) throw new Error(j.error||('HTTP '+r.status)); renderArtifacts(j);}
+ catch(e){if(token!==ART.token) return; document.getElementById('art-title').textContent='Artifacts unavailable';
+  clear('art-view').appendChild(el('div',String(e.message||e),'err'));}}
+function closeArtifacts(){ART.token++; ART.fileToken++; document.getElementById('artifacts-modal').hidden=true; if(ART.opener) ART.opener.focus();}
+function initArtifacts(){document.getElementById('art-close').addEventListener('click',closeArtifacts);
+ document.getElementById('artifacts-modal').addEventListener('click',e=>{if(e.target.id==='artifacts-modal') closeArtifacts();});
+ document.getElementById('art-run').addEventListener('change',e=>openArtifacts(ART.caseId,e.target.value,null));
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.getElementById('artifacts-modal').hidden) closeArtifacts();});}
 function el(tag, text, cls){const e=document.createElement(tag); if(text!==undefined&&text!==null) e.textContent=String(text); if(cls) e.className=cls; return e;}
 function clear(id){const n=document.getElementById(id); while(n.firstChild) n.removeChild(n.firstChild); return n;}
 function card(parent,label,value){const c=el('div',undefined,'card'); c.appendChild(el('b',value)); c.appendChild(el('span',label)); parent.appendChild(c);}
@@ -424,7 +616,9 @@ function renderCases(rows){
   if(r.pr_url){const d=el('div'); d.appendChild(el('span','reviewed: ')); d.appendChild(link('PR #'+r.pr,r.pr_url)); d.appendChild(diffButton(r.case_id,null,'reviewed change')); pc.appendChild(d);} else pc.appendChild(el('div','-'));
   (r.evidence||[]).forEach(e=>{const d=el('div',undefined,'muted'); d.appendChild(el('span',e.kind.replace(/-/g,' ')+': ')); d.appendChild(link(e.url&&e.ref.length===40?e.ref.slice(0,10):e.ref,e.url)); if(e.url) d.appendChild(diffButton(r.case_id,e.ref,e.kind)); pc.appendChild(d);});
   tr.appendChild(pc); tr.appendChild(el('td',r.label)); tr.appendChild(el('td',r.source));
-  const st=el('td',r.status,'s-'+r.status.replace(' ','-')); if(r.diagnostic) st.appendChild(el('div',r.diagnostic,'err')); tr.appendChild(st);
+  const st=el('td',r.status,'s-'+r.status.replace(' ','-')); if(r.run_id){const b=el('button','artifacts','mini'); b.type='button'; b.title='View NFV artifacts';
+   b.addEventListener('click',()=>openArtifacts(r.case_id,null,b)); st.appendChild(b);}
+  if(r.diagnostic) st.appendChild(el('div',r.diagnostic,'err')); tr.appendChild(st);
   tr.appendChild(el('td',r.phase||'-')); const pr=el('td'); if(r.run_id) pr.appendChild(bar(r.properties_completed,r.properties_total)); else pr.textContent='-'; tr.appendChild(pr);
   tr.appendChild(el('td',kv(r.outcomes))); tr.appendChild(el('td',r.updated_at||'-')); tb.appendChild(tr);});
 }
@@ -459,7 +653,7 @@ function render(s){
 }
 async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'}); render(await r.json());}
  catch(e){document.getElementById('meta').textContent='Dashboard unreachable: '+e;}}
-loadView(); buildHead(); initDiff(); refresh(); setInterval(refresh,5000);
+loadView(); buildHead(); initDiff(); initArtifacts(); refresh(); setInterval(refresh,5000);
 </script></body></html>
 """
 
@@ -491,6 +685,15 @@ def make_server(data_dir, host="0.0.0.0", port=8765, *, clone=None, gh_diff=gh_p
                     return self._send(404, json.dumps({"error": exc.args[0]}).encode("utf-8"), "application/json")
                 except LookupError as exc:
                     return self._send(409, json.dumps({"error": str(exc)}).encode("utf-8"), "application/json")
+                return self._send(200, json.dumps(result).encode("utf-8"), "application/json")
+            if path in ("/api/artifacts", "/api/artifact"):
+                query = parse_qs(parts.query)
+                case_id, run_id = query.get("case", [""])[0], query.get("run", [None])[0]
+                try:
+                    result = (run_artifacts(data_dir, case_id, run_id) if path == "/api/artifacts" else
+                              read_artifact(data_dir, case_id, run_id, query.get("path", [""])[0]))
+                except KeyError as exc:
+                    return self._send(404, json.dumps({"error": exc.args[0]}).encode("utf-8"), "application/json")
                 return self._send(200, json.dumps(result).encode("utf-8"), "application/json")
             if path == "/":
                 self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")

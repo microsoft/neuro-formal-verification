@@ -105,6 +105,29 @@ is a billable NFV run. Review it, then run it with `nfv-workflow` installed and
 Dafny 4.11.0 / Z3 4.12.1 available (or `--runtime docker --image ...`). Each
 case uses `--runs-dir <data>/runs/<id>`, base/head commits and its `intent.md`.
 
+Each case's "latest run" (used by the dashboard and scoring) is its most recent
+completed run, or, when none has completed, its most recent run of any status,
+so a retry supersedes an earlier failure.
+
+### NFV run artifacts
+
+Every `start` creates `runs/<case>/<run-id>/`:
+
+| File | Content |
+|---|---|
+| `status.json`, `run.json`, `runtime.json` | Run state and phase, the frozen configuration (model, backend, review mode), the worker process |
+| `worker.log`, `launcher.log` | Worker output, including the authenticated account and JSON `property_completed` events |
+| `inputs/bundle.json`, `evidence/bundle.json` | Captured inputs: base/head source of the changed files and the intent signals |
+| `evidence/extraction.json` | Function catalog of the change, review-mode classification, selected functions and coverage gaps |
+| `evidence/proposals.json` | Properties proposed from intent (`bug_fix`) or base source (`preservation`), each with an exact quote |
+| `evidence/report.json`, `evidence/comment.md` | Final per-property outcomes, findings and verified results; the rendered review comment |
+| `evidence/<property>/source-context.json` | The source slice and declarations given to the model for that property |
+| `evidence/<property>/translation.json` | The frozen Dafny model: entry point, formalized `ensures`, assumptions and source correspondence |
+| `evidence/<property>/drafts/`, `syntax-N/` | Translation drafts and type-check repair rounds, each with the Dafny file and verifier output |
+| `evidence/<property>/input-domain/`, `verification/` | Input-domain check and the final proof attempt: `model.dfy` and `verifier.json` (Dafny's outcome and output) |
+| `evidence/<property>/verified.json`, `finding.json`, `failure.json` | The outcome record: proof, witnessed refutation (concrete counterexample) or the failure reason |
+| `evidence/<property>/model-transcript.json` | Every model response and its token usage for that property |
+
 ## Reproducing counterexamples
 
 For each refuted property, try to turn the counterexample inputs into a
@@ -196,13 +219,21 @@ five seconds while `run-plan.sh`, the judge and scoring run. It shows:
   the URL. **diff** buttons open the reviewed change (`git diff base head` in
   the local clone, `<data>/<repository name>` or `--clone`) or an evidence
   item (`git show` for a commit, `gh pr diff` for a PR) in a modal with a
-  per-file summary.
+  per-file summary. **artifacts** buttons (cases with a run) open the run's
+  files in a modal: properties in report order with their outcome badge, the
+  property text, location and formalized clauses, and each property's files
+  with the outcome, final Dafny model and verifier output first. JSON is shown
+  as a collapsible tree with multi-line strings (such as Dafny models) as
+  blocks; other files as text, truncated at 2 MB. A selector switches between
+  a case's runs (for example a failed attempt and its retry).
 - **LLM judge:** judged items and invalid answers.
 - **Evaluation results:** the mechanical metrics of `score`, computed live
   from the latest runs, and the separate LLM-judge columns.
 
-The server only exposes `/`, `/api/state` and `/api/diff` (recorded cases and
-evidence only), never files, and does not run NFV or the judge. Binding `0.0.0.0` makes the experiment's case titles, labels
+The server only exposes `/`, `/api/state`, `/api/diff` (recorded cases and
+evidence only) and `/api/artifacts` / `/api/artifact` (regular files inside a
+case's run directories; symlinks are neither listed nor followed), and does not
+run NFV or the judge. Run logs include the authenticated Copilot login and quota. Binding `0.0.0.0` makes the experiment's case titles, labels
 and progress visible to anyone who can reach the port; use `--host 127.0.0.1`
 on shared machines.
 

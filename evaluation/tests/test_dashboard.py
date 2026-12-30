@@ -340,3 +340,118 @@ class ServerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArtifactTests(unittest.TestCase):
+    OLD, NEW = "a" * 32, "b" * 32
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name)
+        write_case(self.data, buggy_case("b1"))
+        write_case(self.data, clean_case("c1"))
+        runs = self.data / "runs" / "b1"
+        write_run(runs, self.OLD, status="failed", updated_at="2026-12-30T09:00:00+00:00")
+        self.run = write_run(runs, self.NEW, properties=[prop("P1", "refuted")], findings=[finding("P1")],
+                             transcripts={"P1": [{"stage": "translation"}]})
+        (self.run / "evidence" / "P1" / "verification").mkdir(parents=True)
+        (self.run / "evidence" / "P1" / "verification" / "model.dfy").write_text("method M() {}\n")
+        (self.run / "worker.log").write_text("starting\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_lists_runs_files_and_properties_of_latest_completed_run(self):
+        result = dashboard.run_artifacts(self.data, "b1")
+        self.assertEqual(result["run_id"], self.NEW)
+        self.assertEqual([(r["run_id"], r["status"]) for r in result["runs"]],
+                         [(self.NEW, "completed"), (self.OLD, "failed")])
+        paths = [f["path"] for f in result["files"]]
+        for path in ("status.json", "worker.log", "evidence/report.json", "evidence/P1/finding.json",
+                     "evidence/P1/model-transcript.json", "evidence/P1/verification/model.dfy"):
+            self.assertIn(path, paths)
+        self.assertTrue(all(isinstance(f["size"], int) for f in result["files"]))
+        [p1] = result["properties"]
+        self.assertEqual((p1["id"], p1["status"], p1["property"], p1["formalized"]),
+                         ("P1", "refuted", "property P1", ["r >= 0"]))
+
+    def test_explicit_run_and_unknown_ids_are_rejected(self):
+        self.assertEqual(dashboard.run_artifacts(self.data, "b1", self.OLD)["run_id"], self.OLD)
+        for case_id, run_id in (("nope", None), ("../b1", None), ("c1", None), ("b1", "c" * 32),
+                                ("b1", "../" + self.NEW), ("b1", "status.json")):
+            with self.assertRaises(KeyError, msg=(case_id, run_id)):
+                dashboard.run_artifacts(self.data, case_id, run_id)
+
+    def test_reads_only_listed_files(self):
+        result = dashboard.read_artifact(self.data, "b1", self.NEW, "evidence/P1/verification/model.dfy")
+        self.assertEqual((result["text"], result["truncated"], result["size"]), ("method M() {}\n", False, 14))
+        outside = self.data / "secret.txt"
+        outside.write_text("secret")
+        (self.run / "link.txt").symlink_to(outside)
+        self.assertNotIn("link.txt", [f["path"] for f in dashboard.run_artifacts(self.data, "b1")["files"]])
+        for path in ("link.txt", "../../../secret.txt", "/etc/passwd", "evidence/../../" + self.OLD + "/run.json",
+                     "evidence", "missing.json", ""):
+            with self.assertRaises(KeyError, msg=path):
+                dashboard.read_artifact(self.data, "b1", self.NEW, path)
+
+    def test_large_artifact_is_truncated(self):
+        result = dashboard.read_artifact(self.data, "b1", self.NEW, "worker.log", limit=4)
+        self.assertEqual((result["text"], result["truncated"], result["size"]), ("star", True, 9))
+
+    def test_artifact_routes(self):
+        server = dashboard.make_server(self.data, "127.0.0.1", 0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with urllib.request.urlopen(base + "/api/artifacts?case=b1") as response:
+                self.assertEqual(json.load(response)["run_id"], self.NEW)
+            query = f"case=b1&run={self.NEW}&path=evidence%2FP1%2Fverification%2Fmodel.dfy"
+            with urllib.request.urlopen(base + "/api/artifact?" + query) as response:
+                self.assertEqual(json.load(response)["text"], "method M() {}\n")
+            for query in ("/api/artifacts?case=c1", f"/api/artifact?case=b1&run={self.NEW}&path=..%2Fx"):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(base + query)
+                self.assertEqual(caught.exception.code, 404)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_page_has_artifact_viewer(self):
+        for needle in ('id="artifacts-modal"', "openArtifacts(", "/api/artifacts?", "/api/artifact?"):
+            self.assertIn(needle, dashboard.PAGE)
+
+
+class ArtifactViewLogicTests(unittest.TestCase):
+    """Runs the page's pure artifact grouping code (`VIEW_JS`) under node."""
+
+    def run_js(self, expression):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        script = dashboard.VIEW_JS + "\nprocess.stdout.write(JSON.stringify(" + expression + "));\n"
+        return json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+
+    def test_artifact_kind(self):
+        self.assertEqual(self.run_js("['a/report.json','x/model.dfy','comment.md','worker.log','t.lean','x']"
+                                     ".map(artifactKind)"),
+                         ["json", "dafny", "markdown", "log", "lean", "text"])
+
+    def test_groups_run_files_then_properties_with_key_files_first(self):
+        files = [{"path": p, "size": 1} for p in (
+            "worker.log", "evidence/report.json", "evidence/P2/translation.json",
+            "evidence/P1/syntax-1/model.dfy", "evidence/P1/model-transcript.json",
+            "evidence/P1/verification/model.dfy", "evidence/P1/finding.json", "evidence/P1/drafts/0.json",
+            "evidence/X9/source-context.json")]
+        properties = [{"id": "P1", "status": "refuted", "property": "p one"},
+                      {"id": "P2", "status": "verified", "property": "p two"}]
+        groups = self.run_js("groupArtifacts(" + json.dumps(files) + "," + json.dumps(properties) + ")")
+        self.assertEqual([(g["key"], g["title"], g.get("status")) for g in groups],
+                         [("run", "Run", None), ("P1", "P1", "refuted"), ("P2", "P2", "verified"),
+                          ("X9", "X9", "in progress")])
+        self.assertEqual([f["path"] for f in groups[0]["files"]], ["evidence/report.json", "worker.log"])
+        self.assertEqual([f["path"] for f in groups[1]["files"]],
+                         ["evidence/P1/finding.json", "evidence/P1/verification/model.dfy",
+                          "evidence/P1/model-transcript.json", "evidence/P1/drafts/0.json",
+                          "evidence/P1/syntax-1/model.dfy"])
+        self.assertEqual(groups[1]["property"], "p one")

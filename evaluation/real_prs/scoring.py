@@ -28,7 +28,6 @@ from . import schema
 
 REPRODUCTION_STATUSES = ("confirmed", "not-reproduced", "unconfirmed")
 USAGE_FIELDS = ("nano_aiu", "input_tokens", "output_tokens")
-STATUS_PREFERENCE = {"completed": 0, "skipped": 1, "failed": 2, "cancelled": 3, "running": 4}
 
 
 def _load(path):
@@ -45,7 +44,7 @@ def latest_run(runs_dir):
         status_path = directory / "status.json"
         if directory.is_dir() and status_path.is_file():
             status = _load(status_path)
-            runs.append((STATUS_PREFERENCE.get(status.get("status"), 9),
+            runs.append((status.get("status") != "completed",
                          _negated(status.get("updated_at", "")), directory))
     return min(runs)[2] if runs else None
 
