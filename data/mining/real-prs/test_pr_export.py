@@ -126,6 +126,18 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(exported, original)
         self.assertEqual((self.workspace / "cases" / "b1" / "intent.md").read_text(), "Fix intent")
 
+    def test_intent_from_fix_keeps_intents_of_cases_without_a_fix(self):
+        rejected = {**case("r1", self.base, self.head), "source": "rejected"}
+        rejected["defect"]["evidence"] = [{"kind": "review-comment", "ref": "https://example.com/r"}]
+        pr_export.draft_case(self.workspace, rejected, "Closed PR intent")
+        self.export(intent_from_fix=True, fix_description=lambda repository, ref, repo: "Fix text")
+        ds = dataset.load_dataset(self.out)
+        self.assertEqual(ds.intent(ds.case("r1")), "Closed PR intent")
+        self.assertEqual(ds.intent(ds.case("b1")), "Fix text")
+        manifest = json.loads((self.out / "dataset.json").read_text())
+        self.assertEqual(set(manifest["intent_variant"]["cases"]), {"b1"})
+        self.assertEqual(manifest["intent_variant"]["unchanged"], ["r1"])
+
     def test_commit_fix_description_is_its_message(self):
         repo = self.export() / "repos" / "z3"
         text = pr_export.fix_description("Z3Prover/z3", self.fix, repo)

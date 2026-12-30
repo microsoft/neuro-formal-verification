@@ -212,11 +212,13 @@ def clean_pool(candidates, *, before=None, order="oldest") -> list[dict]:
     return sorted(pool, key=lambda c: c["merged_at"], reverse=order == "newest")
 
 
-def select_cases(candidates, number, *, prefix, existing=()) -> list[dict]:
+def select_cases(candidates, number, *, prefix, existing=(), closed_judgments=None) -> list[dict]:
     """Pick up to `number` cases to draft: ceil(n/2) buggy and floor(n/2) clean, newest first.
 
     Buggy: eligible merged PRs later reverted (preferred source) or fixed, with
-    that evidence as the fix ref. Clean: eligible clean candidates without later
+    that evidence as the fix ref; and, given `closed_judgments` ({PR number: row}
+    from `pr_judge`), eligible closed-unmerged PRs the judge confidently found
+    wrong (source `rejected`, head = the commit the problem was found on). Clean: eligible clean candidates without later
     fix-like commits on their files. Case ids are `<prefix>-<number>`; ids in
     `existing` (already drafted) count towards the targets and are not returned.
     This is a starting point; labels still need human confirmation.
@@ -225,9 +227,16 @@ def select_cases(candidates, number, *, prefix, existing=()) -> list[dict]:
         return bool((c.get("files") or {}).get("eligible")) and bool(c.get("merged_at"))
 
     def newest(pool):
-        return sorted(pool, key=lambda c: c["merged_at"], reverse=True)
+        return sorted(pool, key=lambda c: c.get("merged_at") or c.get("closed_at") or "", reverse=True)
 
-    buggy = newest(c for c in candidates if eligible(c) and {"fixed-later", "reverted"} & set(c["kinds"]))
+    judged = closed_judgments or {}
+
+    def judged_wrong(c):
+        return (c["kinds"] == ["rejected"] and bool((c.get("files") or {}).get("eligible"))
+                and bool((judged.get(c["number"]) or {}).get("buggy")))
+
+    buggy = newest([c for c in candidates if eligible(c) and {"fixed-later", "reverted"} & set(c["kinds"])]
+                   + [c for c in candidates if judged_wrong(c)])
     clean = newest(c for c in candidates if eligible(c) and c["kinds"] == ["clean-candidate"]
                    and not c.get("later_fix_commits"))
     existing = set(existing)
@@ -240,6 +249,12 @@ def select_cases(candidates, number, *, prefix, existing=()) -> list[dict]:
             if left <= 0:
                 break
             if case_id in existing:
+                continue
+            if label == "buggy" and c["kinds"] == ["rejected"]:
+                row = judged[c["number"]]
+                chosen.append({"number": c["number"], "id": case_id, "source": "rejected", "fix_ref": None,
+                               "head": row["decision"].get("reviewed_commit") or row.get("pr_head_sha")})
+                left -= 1
                 continue
             if label == "buggy":
                 source = "reverted" if "reverted" in c["kinds"] else "fixed-later"

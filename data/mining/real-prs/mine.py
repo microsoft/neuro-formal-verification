@@ -8,7 +8,8 @@ Run from the repository root:
 
     python data/mining/real-prs/mine.py mine   --workspace W --repo owner/name --clone C --since 2026-01-01
     python data/mining/real-prs/mine.py draft  --workspace W --repo owner/name --clone C --number N --id ID --source S
-    python data/mining/real-prs/mine.py select --workspace W --number 20
+    python data/mining/real-prs/mine.py judge-closed --workspace W --model M --limit 40   # BILLABLE
+    python data/mining/real-prs/mine.py select --workspace W --number 20 [--include-closed]
     python data/mining/real-prs/mine.py export --workspace W --clone owner/name=C --out DATASET --name NAME
 
 `mine.sh` runs the whole process.
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -29,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[2])]
 
 import pr_export  # noqa: E402
+import pr_judge  # noqa: E402
 import pr_mining as miner  # noqa: E402
 from evaluation.real_prs import schema  # noqa: E402
 
@@ -52,14 +55,46 @@ def cmd_mine(args):
     print(f"wrote {out}; eligible candidates by kind: {kinds}")
 
 
+def _judgments_path(args):
+    return _workspace(args) / "judge" / "closed-prs.jsonl"
+
+
+def cmd_judge_closed(args):
+    """LLM-judge closed-unmerged candidates from their discussion (BILLABLE; cached)."""
+    import asyncio
+    try:
+        from nfv.shared.copilot_client import CopilotChat
+    except ImportError:
+        raise SystemExit("judge-closed needs NFV installed: python -m pip install -e '.[inference]'")
+    mined = json.loads((_workspace(args) / "candidates" / "candidates.json").read_text(encoding="utf-8"))
+
+    async def work():
+        async with CopilotChat(model=args.model, concurrency=args.parallel) as chat:
+            async def ask(system, prompt):
+                return (await chat.ask(system, prompt, timeout=args.timeout)).text
+            return await pr_judge.judge_closed(
+                mined["candidates"], mined["repository"], ask, model=args.model, out=_judgments_path(args),
+                limit=args.limit, min_confidence=args.min_confidence, parallel=args.parallel,
+                log=lambda m: print(m, file=sys.stderr, flush=True))
+
+    rows = asyncio.run(work())
+    latest = pr_judge.load_judgments(_judgments_path(args))
+    print(f"judged {len(rows)} closed PR(s) ({sum(r['decision'] is None for r in rows)} invalid); "
+          f"{sum(r.get('buggy', False) for r in latest.values())} of {len(latest)} judged so far were wrong; "
+          f"wrote {_judgments_path(args)}")
+
+
 def cmd_select(args):
-    """Print cases to draft as TSV: PR number, case id, source, fix ref (or -)."""
+    """Print cases to draft as TSV: PR number, case id, source, fix ref, head (- when not given)."""
     mined = json.loads((_workspace(args) / "candidates" / "candidates.json").read_text(encoding="utf-8"))
     root = _workspace(args) / "cases"
     existing = {p.name for p in root.iterdir() if p.is_dir()} if root.is_dir() else set()
     prefix = args.prefix or mined["repository"].split("/")[1].lower()
-    for case in miner.select_cases(mined["candidates"], args.number, prefix=prefix, existing=existing):
-        print(f"{case['number']}\t{case['id']}\t{case['source']}\t{case['fix_ref'] or '-'}")
+    judgments = pr_judge.load_judgments(_judgments_path(args)) if args.include_closed else None
+    for case in miner.select_cases(mined["candidates"], args.number, prefix=prefix, existing=existing,
+                                   closed_judgments=judgments):
+        print(f"{case['number']}\t{case['id']}\t{case['source']}\t{case['fix_ref'] or '-'}\t"
+              f"{case.get('head') or '-'}")
 
 
 def _review_round_head(repo, number):
@@ -75,6 +110,18 @@ def cmd_draft(args):
     pr = miner.gh_json("api", f"repos/{repo}/pulls/{args.number}")
     miner.git(clone, "fetch", "--quiet", "origin", f"pull/{args.number}/head")
     head = args.head or pr["head"]["sha"]
+    judgment = None
+    if args.source == "rejected":
+        judgment = pr_judge.load_judgments(_judgments_path(args)).get(args.number)
+        if judgment and judgment.get("buggy") and not args.head:
+            head = judgment["decision"].get("reviewed_commit") or head
+    if head != pr["head"]["sha"] and subprocess.run(["git", "-C", str(clone), "cat-file", "-e", f"{head}^{{commit}}"],
+                                                    capture_output=True).returncode:
+        # The reviewed commit may have been force-pushed away; GitHub still serves it by SHA if reachable.
+        if subprocess.run(["git", "-C", str(clone), "fetch", "--quiet", "origin", head],
+                          capture_output=True).returncode:
+            print(f"warning: commit {head[:10]} is unavailable; using the PR head", file=sys.stderr)
+            head = pr["head"]["sha"]
     evidence = [{"kind": args.source, "ref": ref} for ref in args.evidence]
     if args.source == "review-round" and not args.head:
         head, url = _review_round_head(repo, args.number)
@@ -89,7 +136,11 @@ def cmd_draft(args):
                            "merged_at": pr.get("merged_at"), "closed_at": pr.get("closed_at"),
                            "pr_head_sha": pr["head"]["sha"],
                            "intent_source": "PR title and current body (edit history not checked)"}}
-    if case["label"] == "buggy":
+    if judgment and judgment.get("buggy"):
+        case["defect"] = pr_judge.defect_from_judgment(judgment)
+        case["defect"]["evidence"] += evidence
+        case["provenance"]["label_source"] = "LLM judge of the closed PR's discussion (verify before confirming)"
+    elif case["label"] == "buggy":
         change = miner.git(clone, "diff", "--no-ext-diff", "--no-textconv", base, head)
         if args.source == "review-round":
             fix = miner.git(clone, "diff", "--no-ext-diff", "--no-textconv", head, pr["head"]["sha"])
@@ -140,9 +191,18 @@ def main(argv=None):
     p.add_argument("--max-clean", type=int, default=40)
     p.add_argument("--clean-before", help="Only clean candidates merged before this ISO date")
     p.add_argument("--clean-order", choices=("oldest", "newest"), default="oldest")
+    p = command("judge-closed", cmd_judge_closed,
+                "LLM-judge closed-unmerged candidates from their discussion (BILLABLE; cached)")
+    p.add_argument("--model", required=True, help="Judge model")
+    p.add_argument("--limit", type=int, help="Judge at most this many closed PRs in total (newest first)")
+    p.add_argument("--min-confidence", type=int, default=4, help="Confidence (1-5) needed to count as wrong")
+    p.add_argument("--parallel", type=int, default=4)
+    p.add_argument("--timeout", type=float, default=300.0)
     p = command("select", cmd_select, "Choose cases to draft from the mined candidates (TSV to stdout)")
     p.add_argument("--number", type=int, required=True, help="Total cases wanted (half buggy, half clean)")
     p.add_argument("--prefix", help="Case id prefix (default: repository name)")
+    p.add_argument("--include-closed", action="store_true",
+                   help="Also use closed-unmerged PRs that judge-closed found wrong")
     p = command("draft", cmd_draft, "Draft a case with an inferred label from a PR")
     p.add_argument("--repo", required=True)
     p.add_argument("--clone", required=True)

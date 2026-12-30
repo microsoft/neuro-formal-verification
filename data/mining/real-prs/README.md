@@ -17,7 +17,7 @@ Keep the workspace `WS`, `CLONE` and the dataset `DS` outside the repository. No
 ## One command
 
 ```bash
-data/mining/real-prs/mine.sh --repo owner/name --number 20 [--intent-from-fix] [--workspace WS]
+data/mining/real-prs/mine.sh --repo owner/name --number 20 [--intent-from-fix] [--judge-closed] [--workspace WS]
 ```
 
 This clones the repository, mines candidates and drafts `N` cases, half buggy
@@ -26,6 +26,20 @@ and half clean, newest first. It then exports `WS/dataset` and validates it.
 - **`--intent-from-fix`** also exports `WS/dataset-fix-intent`. That dataset is
   identical except that each buggy case's intent is its fix's description (the
   fix PR's title and body, or the fix commit's message).
+- **`--judge-closed`** (billable; needs NFV installed) adds closed-unmerged PRs. An
+  LLM judge reads each PR's discussion: description, comments, reviews and
+  failing CI checks. It includes the PR as a buggy case (`source: rejected`) only
+  when it is confident (≥ `--min-confidence`, default 4 of 5) that the PR was
+  **wrong**. All other closed PRs (superseded, stale, unwanted, unclear) are left
+  out. Details:
+  - The wrongness need not be in NFV's current scope. Its category (for example
+    `functional-defect`, `failing-test`, `performance-regression`,
+    `incorrect-approach`) is stored in `defect.label_judge`, so you can filter
+    results by scope.
+  - Every quote the judge cites must match the discussion exactly.
+  - The case's head is the commit the problem was found on.
+  - The discussion is never given to NFV.
+  - Results are cached in `WS/judge/closed-prs.jsonl`, so reruns don't pay again.
 - **`WS`** defaults to `$NFV_WORK/mining/<name>` (`NFV_WORK` defaults to `~/nfv-work`).
 - **Rerunning** reuses the clone, the candidates and the drafted cases.
 - **Labels are inferred.** Review them in `WS/cases`, then rerun with `--force` to re-export.
@@ -39,6 +53,7 @@ Set `M="python data/mining/real-prs/mine.py"` and run from the repository root.
 | # | Step | Command | Writes |
 |---|---|---|---|
 | 1 | Find candidates | `$M mine --workspace WS --repo owner/name --clone CLONE --since 2026-01-01` | `WS/candidates/candidates.json` |
+| 1b | Judge closed PRs (optional, billable) | `$M judge-closed --workspace WS --model M --limit 60` | `WS/judge/closed-prs.jsonl` |
 | 2 | Draft a case | `$M draft --workspace WS --repo owner/name --clone CLONE --number N --id ID --source fixed-later --fix-ref '#M'` | `WS/cases/ID/` (`label_status: inferred`) |
 | 3 | Confirm by hand | edit `case.json` and `intent.md` | — |
 | 4 | Export | `$M export --workspace WS --clone owner/name=CLONE --out DS --name NAME` | `DS/` |

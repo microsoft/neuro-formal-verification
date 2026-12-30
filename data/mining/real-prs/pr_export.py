@@ -15,9 +15,10 @@ and local clones into the self-contained, read-only dataset that
   each evidence commit (`git show`) or pull request (`gh pr diff`).
 
 With `intent_from_fix`, each buggy case's intent is replaced by the description
-of its first evidence item (fix PR title and body, or fix/revert commit
+of its first fixed-by/reverted-by evidence item (fix PR title and body, or fix/revert commit
 message); everything else is identical, so the result is an alternate dataset
-that differs only in intent. `dataset.json` records the source per case under
+that differs only in intent. Buggy cases without such evidence (closed PRs)
+keep their intent. `dataset.json` records the source per case under
 `intent_variant`.
 """
 
@@ -129,7 +130,7 @@ def export_dataset(workspace, clones: dict, out, *, name, description="", case_i
         raise ExportError("\n".join(problems))
 
     out.mkdir(parents=True)
-    variant = {}
+    variant, unchanged = {}, []
     try:
         repositories = {}
         for repository in sorted({case["repository"] for _, case in cases}):
@@ -152,15 +153,18 @@ def export_dataset(workspace, clones: dict, out, *, name, description="", case_i
                 _git(repo, "update-ref", f"refs/nfv/{case['id']}/{role}", sha)
             _export_case(directory, case, out / "cases" / case["id"], repo, pr_diff, log)
             if intent_from_fix and case["label"] == "buggy":
-                variant[case["id"]] = _replace_intent(case, out / "cases" / case["id"], repo, fix_description)
+                if _fix_item(case) is None:
+                    unchanged.append(case["id"])  # e.g. a closed PR: there is no fix to describe
+                else:
+                    variant[case["id"]] = _replace_intent(case, out / "cases" / case["id"], repo, fix_description)
         for relative in repositories.values():
             if _git(out / relative, "remote").strip():
                 _git(out / relative, "remote", "remove", "origin")
         manifest = {"format": dataset.FORMAT, "version": dataset.VERSION, "name": name,
                     "description": description, "repositories": repositories}
         if intent_from_fix:
-            manifest["intent_variant"] = {"source": "first fix/revert evidence item of each buggy case",
-                                          "cases": variant}
+            manifest["intent_variant"] = {"source": "first fixed-by/reverted-by evidence item of each buggy case",
+                                          "cases": variant, "unchanged": unchanged}
         (out / "dataset.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         ds = dataset.load_dataset(out)
         valid, invalid = ds.scan()
@@ -173,11 +177,13 @@ def export_dataset(workspace, clones: dict, out, *, name, description="", case_i
     return out
 
 
+def _fix_item(case):
+    return next((e for e in (case.get("defect") or {}).get("evidence") or []
+                 if e["kind"] in ("fixed-by", "reverted-by")), None)
+
+
 def _replace_intent(case, target: Path, repo: Path, describe) -> dict:
-    evidence = (case.get("defect") or {}).get("evidence") or []
-    if not evidence:
-        raise ExportError(f"{case['id']}: no fix evidence to take the intent from")
-    item = evidence[0]
+    item = _fix_item(case)
     text = describe(case["repository"], item["ref"], repo)
     if not isinstance(text, str) or not text.strip():
         raise ExportError(f"{case['id']}: empty description for {item['ref']}")

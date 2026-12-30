@@ -13,12 +13,19 @@ Usage: data/mining/real-prs/mine.sh --repo OWNER/NAME --number N [options]
 Clones the repository (if needed), mines candidate PRs, drafts N cases (half
 buggy, half clean, newest first), exports a dataset and validates it. Drafted
 labels are INFERRED: review WS/cases/*/case.json and intent.md, then rerun with
---force to re-export. Uses read-only GitHub API calls; no model is called.
+--force to re-export. Uses read-only GitHub API calls; no model is called unless
+--judge-closed is given.
 
   --repo OWNER/NAME     GitHub repository to mine
   --number N            total cases wanted (ceil(N/2) buggy, floor(N/2) clean)
   --intent-from-fix     also export DATASET-fix-intent, where each buggy case's
                         intent is its fix's description (everything else identical)
+  --judge-closed        BILLABLE: an LLM judge reads the discussion of closed-unmerged
+                        PRs; those it confidently finds wrong become buggy cases
+                        (source rejected); the rest are left out. Needs NFV installed.
+  --judge-model M       closed-PR judge model (default claude-opus-5.6)
+  --max-judged N        judge at most N closed PRs, newest first (default 3*number)
+  --min-confidence C    judge confidence 1-5 needed to include a closed PR (default 4)
   --workspace DIR       mining workspace (default: $NFV_WORK/mining/<name>,
                         NFV_WORK defaults to ~/nfv-work)
   --out DIR             dataset directory (default: WORKSPACE/dataset)
@@ -40,6 +47,7 @@ log() { echo "==> $*" >&2; }
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 PY=${PYTHON:-python3}
+JUDGE=0 JUDGE_MODEL=claude-opus-5.6 MAX_JUDGED="" MIN_CONF=4
 REPO="" NUMBER="" FIX=0 WS="" OUT="" NAME="" CLONE="" SINCE="" CLEAN_BEFORE="" REFRESH=0 FORCE=0
 
 while [[ $# -gt 0 ]]; do
@@ -47,6 +55,10 @@ while [[ $# -gt 0 ]]; do
     --repo) REPO=${2:?}; shift 2 ;;
     --number) NUMBER=${2:?}; shift 2 ;;
     --intent-from-fix) FIX=1; shift ;;
+    --judge-closed) JUDGE=1; shift ;;
+    --judge-model) JUDGE_MODEL=${2:?}; shift 2 ;;
+    --max-judged) MAX_JUDGED=${2:?}; shift 2 ;;
+    --min-confidence) MIN_CONF=${2:?}; shift 2 ;;
     --workspace) WS=${2:?}; shift 2 ;;
     --out) OUT=${2:?}; shift 2 ;;
     --name) NAME=${2:?}; shift 2 ;;
@@ -61,6 +73,9 @@ while [[ $# -gt 0 ]]; do
 done
 [[ $REPO =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { usage >&2; die "--repo OWNER/NAME is required"; }
 [[ $NUMBER =~ ^[1-9][0-9]*$ ]] || { usage >&2; die "--number must be a positive integer"; }
+[[ $MIN_CONF =~ ^[1-5]$ ]] || die "--min-confidence must be 1-5"
+MAX_JUDGED=${MAX_JUDGED:-$((NUMBER * 3))}
+[[ $MAX_JUDGED =~ ^[0-9]+$ ]] || die "--max-judged must be a number"
 command -v gh >/dev/null || die "gh is required"
 
 SHORT=$(echo "${REPO#*/}" | tr '[:upper:]' '[:lower:]')
@@ -94,23 +109,33 @@ if [[ $REFRESH -eq 1 || ! -f $WS/candidates/candidates.json ]]; then
     --clean-before "$CLEAN_BEFORE" --clean-order newest --max-clean "$((NUMBER * 2))"
 fi
 
-# 3. Draft cases (already drafted ones count towards N).
+# 3. Optionally judge closed-unmerged PRs from their discussion (cached; BILLABLE).
+SELECT=()
+if [[ $JUDGE -eq 1 ]]; then
+  log "judging up to $MAX_JUDGED closed-unmerged PRs with $JUDGE_MODEL"
+  (unset COPILOT_CLI_PATH; M judge-closed --workspace "$WS" --model "$JUDGE_MODEL" --limit "$MAX_JUDGED" \
+    --min-confidence "$MIN_CONF") || die "closed-PR judging failed"
+  SELECT=(--include-closed)
+fi
+
+# 4. Draft cases (already drafted ones count towards N).
 drafted=0
-while IFS=$'\t' read -r number id source fix; do
+while IFS=$'\t' read -r number id source fix head; do
   args=(--workspace "$WS" --repo "$REPO" --clone "$CLONE" --number "$number" --id "$id" --source "$source")
   [[ $fix != - ]] && args+=(--fix-ref "$fix")
+  [[ $head != - ]] && args+=(--head "$head")
   if M draft "${args[@]}" </dev/null >/dev/null; then
     log "drafted $id ($source)"; drafted=$((drafted + 1))
   else
     log "skipped $id: drafting failed"
   fi
-done < <(M select --workspace "$WS" --number "$NUMBER" --prefix "$SHORT")
+done < <(M select --workspace "$WS" --number "$NUMBER" --prefix "$SHORT" "${SELECT[@]}")
 total=$(find "$WS/cases" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
 log "$drafted new case(s); $total in the workspace"
 [[ $total -gt 0 ]] || die "no cases could be drafted"
 [[ $total -ge $NUMBER ]] || log "only $total of $NUMBER cases available; widen --since or --clean-before"
 
-# 4. Export and validate.
+# 5. Export and validate.
 export_one() {  # target, name, extra export args...
   local target=$1 name=$2; shift 2
   if [[ -e $target ]]; then

@@ -70,7 +70,9 @@ class EvaluateScriptTests(unittest.TestCase):
 
 class MineScriptTests(unittest.TestCase):
     def test_usage_errors(self):
-        self.assertIn("--intent-from-fix", sh(MINE, "--help").stdout)
+        for option in ("--intent-from-fix", "--judge-closed", "--judge-model", "--max-judged", "--min-confidence"):
+            self.assertIn(option, sh(MINE, "--help").stdout)
+        self.assertNotEqual(sh(MINE, "--repo", "a/b", "--number", "4", "--min-confidence", "7").returncode, 0)
         self.assertNotEqual(sh(MINE, "--number", "4").returncode, 0)
         self.assertNotEqual(sh(MINE, "--repo", "a/b").returncode, 0)
         self.assertNotEqual(sh(MINE, "--repo", "not a repo", "--number", "4").returncode, 0)
