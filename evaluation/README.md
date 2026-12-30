@@ -58,15 +58,22 @@ The miner gathers facts; people decide labels.
 1. **Mine candidates** (read-only GitHub API plus the local clone):
    ```bash
    python -m evaluation.real_prs mine --data <data> --repo Z3Prover/z3 \
-     --clone <data>/z3 --since 2026-01-01
+     --clone <data>/z3 --since 2026-01-01 --clean-before 2026-12-01 --clean-order newest
    ```
    It flags merged PRs that a later PR or commit **reverts** or **fixes**
    (`revert`, `regression`/`broke`/`introduced by`, `fix … in #N`,
    `follow-up to #N`), PRs with a **changes-requested** review, unmerged
-   (**rejected**) PRs, and otherwise **clean candidates** (oldest first, with
-   later fix-like commits touching the same files listed as a fact). Bots are
+   (**rejected**) PRs, and otherwise **clean candidates**, with later fix-like
+   commits touching the same files listed as a fact. Clean candidates are
+   checked up to `--max-clean` eligible ones, oldest first by default;
+   `--clean-before` leaves time for later fixes to surface, and
+   `--clean-order newest` keeps the clean pool close in time to the buggy
+   cases. Bots are
    skipped. Each candidate records whether it modifies existing core C/C++
    source (`src/`, excluding bindings, tests and the shell) within size limits.
+   Follow-ups that apply the same fix elsewhere, refactors and performance-only
+   regressions often match these patterns; confirm that the fix describes a
+   defect in the change's own code.
 2. **Draft a case** from a chosen candidate:
    ```bash
    python -m evaluation.real_prs draft --data <data> --repo Z3Prover/z3 --clone <data>/z3 \
@@ -136,6 +143,12 @@ python -m evaluation.real_prs judge-smoke --data <data> --model <judge-model>   
 python -m evaluation.real_prs judge --data <data> --model <judge-model> --clone <data>/z3
 ```
 
+The judge uses NFV's pinned Copilot SDK client. When launching from inside a
+Copilot CLI session, an inherited `COPILOT_CLI_PATH` can point the SDK at a
+newer CLI with an incompatible protocol ("SDK protocol version mismatch");
+run with `env -u COPILOT_CLI_PATH ...` so the SDK uses its own pinned CLI. The
+same applies to `run-plan.sh`.
+
 Each refuted property gets a `refutation` item: `same-defect`,
 `different-real` or `unrelated`, plus counterexample plausibility 1-5. Every
 property gets a `property` item: `meaningful`, `trivial` or `off-intent`.
@@ -157,6 +170,30 @@ python -m evaluation.real_prs agreement --data <data>
 
 reports per-field agreement and Cohen's kappa. Report judge metrics only with
 that agreement.
+
+## Dashboard
+
+```bash
+python -m evaluation.real_prs dashboard --data <data> --host 0.0.0.0 --port 8765
+```
+
+serves a live, read-only page at `http://<host>:8765/` that refreshes every
+five seconds while `run-plan.sh`, the judge and scoring run. It shows:
+
+- **Dataset:** active, buggy, clean, needs-review, confirmed and excluded cases,
+  sources, mined-candidate counts and invalid case files.
+- **NFV progress:** per-case run status and phase, and a properties
+  progress bar from `property_completed` events in `worker.log` /
+  `launcher.log` (falling back to `report.json`), with outcomes so far and
+  failure diagnostics.
+- **LLM judge:** judged items and invalid answers.
+- **Evaluation results:** the mechanical metrics of `score`, computed live
+  from the latest runs, and the separate LLM-judge columns.
+
+The server only exposes `/` and `/api/state`, never files, and does not run NFV
+or the judge. Binding `0.0.0.0` makes the experiment's case titles, labels
+and progress visible to anyone who can reach the port; use `--host 127.0.0.1`
+on shared machines.
 
 ## Tests
 

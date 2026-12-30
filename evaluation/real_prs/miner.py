@@ -96,7 +96,7 @@ def _function_name(context: str) -> str | None:
     match = re.search(r"([~\w]+)\s*\(", context)
     if match:
         return match.group(1)
-    match = re.search(r"\b(?:class|struct|namespace)\s+(\w+)", context)
+    match = re.search(r"\b(?:class|struct)\s+(\w+)", context)
     return match.group(1) if match else None
 
 
@@ -138,9 +138,11 @@ def defect_locations(change_diff: str, fix_diff: str) -> list[dict]:
     fixed_files = {h["path"] for h in fix}
     merged: dict[tuple, list[int]] = {}
     for hunk in change:
+        if not is_source(hunk["path"]):
+            continue
         if (hunk["path"], hunk["function"]) in fixed_functions:
             key = (hunk["path"], hunk["function"])
-        elif hunk["path"] in fixed_files and is_source(hunk["path"]):
+        elif hunk["path"] in fixed_files:
             key = (hunk["path"], "")
         else:
             continue
@@ -195,6 +197,19 @@ def assemble_candidates(prs, commits, changes_requested) -> list[dict]:
                            "kinds": [k for k in KIND_ORDER if k in kinds],
                            "evidence": evidence[number]})
     return sorted(candidates, key=lambda c: c["number"])
+
+
+def clean_pool(candidates, *, before=None, order="oldest") -> list[dict]:
+    """Clean candidates merged before `before` (ISO date), oldest or newest first.
+
+    A cutoff leaves time for later fixes to surface; `newest` keeps the clean
+    pool close in time to recent buggy cases.
+    """
+    if order not in ("oldest", "newest"):
+        raise ValueError("order must be oldest or newest")
+    pool = [c for c in candidates if c["kinds"] == ["clean-candidate"]
+            and (before is None or c["merged_at"] < before)]
+    return sorted(pool, key=lambda c: c["merged_at"], reverse=order == "newest")
 
 
 def intent_from_pr(title, body) -> str:
@@ -272,7 +287,8 @@ def later_fix_commits(clone, branch, since, paths, limit=10) -> list[dict]:
     return hits[:limit]
 
 
-def mine(repo, clone, since, *, branch="origin/master", max_clean=40, gh=gh_json, log=print) -> dict:
+def mine(repo, clone, since, *, branch="origin/master", max_clean=40, clean_before=None,
+         clean_order="oldest", gh=gh_json, log=print) -> dict:
     log(f"listing closed PRs of {repo} since {since}")
     prs = list_closed_prs(repo, since, gh)
     log(f"{len(prs)} closed PRs; reading commits on {branch}")
@@ -281,8 +297,7 @@ def mine(repo, clone, since, *, branch="origin/master", max_clean=40, gh=gh_json
     candidates = assemble_candidates(prs, commits, review)
     by_number = {pr["number"]: pr for pr in prs}
     flagged = [c for c in candidates if c["kinds"] != ["clean-candidate"]]
-    clean = sorted((c for c in candidates if c["kinds"] == ["clean-candidate"]),
-                   key=lambda c: c["merged_at"])  # oldest first: more time for bugs to surface
+    clean = clean_pool(candidates, before=clean_before, order=clean_order)
     log(f"{len(flagged)} flagged and {len(clean)} clean candidates; checking files")
     for candidate in flagged:
         candidate["head_repo"] = by_number[candidate["number"]].get("head_repo")
@@ -299,6 +314,7 @@ def mine(repo, clone, since, *, branch="origin/master", max_clean=40, gh=gh_json
             candidate["later_fix_commits"] = later_fix_commits(
                 clone, branch, candidate["merged_at"], candidate["files"]["source_files"])
     return {"repository": repo, "since": since, "branch": branch,
+            "clean_before": clean_before, "clean_order": clean_order,
             "pull_requests": len(prs), "commits_scanned": len(commits),
             "candidates": [c for c in candidates if c.get("files") is not None]}
 

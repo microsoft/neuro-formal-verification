@@ -117,6 +117,14 @@ class DiffTests(unittest.TestCase):
         only_rational = "diff --git a/src/util" + DIFF.split("diff --git a/src/util")[1]
         self.assertEqual(miner.defect_locations(other, only_rational), [])
 
+    def test_namespace_context_is_not_a_function(self):
+        diff = DIFF.replace("bool lar_solver::get_bound(unsigned j, rational& r) {", "namespace lp {")
+        self.assertIsNone(miner.diff_hunks(diff)[0]["function"])
+
+    def test_test_files_are_not_defect_locations(self):
+        diff = DIFF.replace("src/math/lp/lar_solver.cpp", "src/test/lp.cpp")
+        self.assertFalse(any(c["path"] == "src/test/lp.cpp" for c in miner.defect_locations(diff, diff)))
+
 
 class CandidateAssemblyTests(unittest.TestCase):
     def pr(self, number, merged=True, user="dev", title="t", body=""):
@@ -149,6 +157,18 @@ class CandidateAssemblyTests(unittest.TestCase):
     def test_unmerged_pr_cannot_be_clean(self):
         by_number = {c["number"]: c for c in miner.assemble_candidates([self.pr(7, merged=False)], [], set())}
         self.assertEqual(by_number[7]["kinds"], ["rejected"])
+
+
+class CleanOrderTests(unittest.TestCase):
+    def test_clean_candidates_window_and_order(self):
+        cands = [{"number": n, "kinds": ["clean-candidate"], "merged_at": f"2026-{m:02d}-01T00:00:00Z"}
+                 for n, m in ((1, 1), (2, 6), (3, 9), (4, 12))]
+        cands.append({"number": 9, "kinds": ["fixed-later"], "merged_at": "2026-05-01T00:00:00Z"})
+        self.assertEqual([c["number"] for c in miner.clean_pool(cands)], [1, 2, 3, 4])
+        self.assertEqual([c["number"] for c in miner.clean_pool(cands, before="2026-10-01", order="newest")],
+                         [3, 2, 1])
+        with self.assertRaises(ValueError):
+            miner.clean_pool(cands, order="random")
 
 
 class IntentTests(unittest.TestCase):

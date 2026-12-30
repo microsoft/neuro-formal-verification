@@ -16,7 +16,7 @@ import stat
 import sys
 from pathlib import Path
 
-from . import judge, miner, runner, schema, scoring
+from . import dashboard, judge, miner, runner, schema, scoring
 
 SMOKE_ITEM = {
     "kind": "refutation", "case_id": "smoke", "run_id": "smoke", "property_id": "P1",
@@ -52,6 +52,7 @@ def cmd_validate(args):
 
 def cmd_mine(args):
     result = miner.mine(args.repo, args.clone, args.since, branch=args.branch, max_clean=args.max_clean,
+                        clean_before=args.clean_before, clean_order=args.clean_order,
                         log=lambda m: print(m, file=sys.stderr))
     out = _data(args) / "candidates" / "candidates.json"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -197,6 +198,10 @@ def cmd_agreement(args):
     print(json.dumps(result, indent=2))
 
 
+def cmd_dashboard(args):
+    dashboard.serve(_data(args), args.host, args.port)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m evaluation.real_prs", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -214,6 +219,8 @@ def main(argv=None):
     p.add_argument("--since", required=True, help="ISO date, e.g. 2026-01-01")
     p.add_argument("--branch", default="origin/master")
     p.add_argument("--max-clean", type=int, default=40)
+    p.add_argument("--clean-before", help="Only clean candidates merged before this ISO date")
+    p.add_argument("--clean-order", choices=("oldest", "newest"), default="oldest")
     p = command("draft", cmd_draft, "Draft a needs-human-review case from a PR")
     p.add_argument("--repo", required=True)
     p.add_argument("--clone", required=True)
@@ -247,6 +254,9 @@ def main(argv=None):
     p.add_argument("--fraction", type=float, default=0.3)
     p.add_argument("--seed", type=int, default=0)
     command("agreement", cmd_agreement, "Judge vs human agreement and Cohen's kappa")
+    p = command("dashboard", cmd_dashboard, "Serve a live, read-only progress dashboard")
+    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
     args.func(args)
 
