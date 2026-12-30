@@ -40,13 +40,13 @@ def _data(args):
 
 
 def cmd_validate(args):
-    cases = schema.iter_cases(_data(args), include_excluded=True)
+    cases = schema.iter_cases(_data(args), include_rejected=True)
     counts = {}
     for _, case in cases:
-        key = (case["label"], case["review_status"])
+        key = (case["label"], case["label_status"])
         counts[key] = counts.get(key, 0) + 1
     for (label, status), n in sorted(counts.items()):
-        print(f"{label:6} {status:20} {n}")
+        print(f"{label:6} label:{status:12} {n}")
     print(f"{len(cases)} valid cases")
 
 
@@ -86,7 +86,7 @@ def cmd_draft(args):
     base = args.base or miner.git(clone, "merge-base", pr["base"]["sha"], head).strip()
     case = {"id": args.id, "repository": repo, "pr": args.number, "base_sha": base, "head_sha": head,
             "label": "clean" if args.source == "clean" else "buggy", "source": args.source,
-            "review_status": "needs-human-review", "intent_file": "intent.md",
+            "label_status": "inferred", "intent_file": "intent.md",
             "defect": None, "notes": args.notes,
             "provenance": {"title": pr["title"], "author": (pr.get("user") or {}).get("login"),
                            "merged_at": pr.get("merged_at"), "closed_at": pr.get("closed_at"),
@@ -221,7 +221,7 @@ def main(argv=None):
     p.add_argument("--max-clean", type=int, default=40)
     p.add_argument("--clean-before", help="Only clean candidates merged before this ISO date")
     p.add_argument("--clean-order", choices=("oldest", "newest"), default="oldest")
-    p = command("draft", cmd_draft, "Draft a needs-human-review case from a PR")
+    p = command("draft", cmd_draft, "Draft a case with an inferred label from a PR")
     p.add_argument("--repo", required=True)
     p.add_argument("--clone", required=True)
     p.add_argument("--number", type=int, required=True)

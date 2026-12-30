@@ -16,7 +16,9 @@ from pathlib import Path
 
 LABELS = ("buggy", "clean")
 SOURCES = ("fixed-later", "reverted", "review-round", "rejected", "clean")
-REVIEW_STATUSES = ("needs-human-review", "confirmed", "excluded")
+# inferred: drafted from evidence, not yet checked by a person; confirmed: checked;
+# rejected: checked and left out of the benchmark.
+LABEL_STATUSES = ("inferred", "confirmed", "rejected")
 MAX_INTENT_CHARS = 12000  # NFV's local-intent budget
 
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -49,15 +51,15 @@ def validate_case(case) -> list[str]:
             errors.append(f"{field} must be a full 40-character lowercase hex SHA")
     if case.get("base_sha") == case.get("head_sha"):
         errors.append("base_sha and head_sha must differ")
-    label, source, status = case.get("label"), case.get("source"), case.get("review_status")
+    label, source, status = case.get("label"), case.get("source"), case.get("label_status")
     if label not in LABELS:
         errors.append(f"label must be one of {LABELS}")
     if source not in SOURCES:
         errors.append(f"source must be one of {SOURCES}")
     if (label == "clean") != (source == "clean"):
         errors.append("label 'clean' goes with source 'clean', and only with it")
-    if status not in REVIEW_STATUSES:
-        errors.append(f"review_status must be one of {REVIEW_STATUSES}")
+    if status not in LABEL_STATUSES:
+        errors.append(f"label_status must be one of {LABEL_STATUSES}")
     if not _nonempty(case.get("intent_file")) or "/" in case.get("intent_file", "/"):
         errors.append("intent_file must be a file name inside the case directory")
     defect = case.get("defect")
@@ -117,12 +119,12 @@ def read_intent(directory, case) -> str:
     return _read_intent(Path(directory), case)
 
 
-def iter_cases(data_dir, include_excluded=False) -> list[tuple[Path, dict]]:
+def iter_cases(data_dir, include_rejected=False) -> list[tuple[Path, dict]]:
     root = Path(data_dir) / "cases"
     cases = []
     for directory in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
         case = load_case(directory)
-        if include_excluded or case["review_status"] != "excluded":
+        if include_rejected or case["label_status"] != "rejected":
             cases.append((directory, case))
     return cases
 

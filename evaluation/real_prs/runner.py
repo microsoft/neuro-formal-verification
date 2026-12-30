@@ -58,7 +58,7 @@ def render_script(data_dir, *, clone, model, backend, runtime="native", image=No
     for directory, case in schema.iter_cases(data_dir):
         if case_ids and case["id"] not in case_ids:
             continue
-        lines.append(f"# case {case['id']} ({case['label']}, {case['source']}, {case['review_status']})")
+        lines.append(f"# case {case['id']} ({case['label']}, {case['source']}, label:{case['label_status']})")
         for command in case_commands(directory, case, clone=clone, runs=data_dir / "runs",
                                      model=model, backend=backend, runtime=runtime, image=image,
                                      nfv_cli=nfv_cli, review_mode=review_mode):

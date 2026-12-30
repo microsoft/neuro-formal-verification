@@ -43,8 +43,8 @@ repository**. This package holds only the tooling.
 | `repository`, `pr` | `owner/name`; PR number or `null` |
 | `base_sha`, `head_sha` | Full SHAs. `base_sha` is the merge base, so `base..head` is exactly the change |
 | `label` | `buggy` or `clean` |
-| `source` | `fixed-later`, `reverted`, `review-round`, `rejected` (buggy) or `clean` |
-| `review_status` | `needs-human-review` (draft), `confirmed`, or `excluded` (ignored) |
+| `source` | `fixed-later`, `reverted`, `review-round`, `rejected` (an unmerged PR; buggy) or `clean` |
+| `label_status` | `inferred` (drafted from evidence, not yet checked by a person), `confirmed` (checked), or `rejected` (checked and left out of tracking, scoring and judging) |
 | `intent_file` | Intent file name in the case directory (at most 12,000 characters) |
 | `defect` | Buggy only: `path`, `function`, optional head-side `lines` `[first, last]`, one-sentence violated `property`, `evidence` list of `{kind, ref}`. Required to be complete once `confirmed` |
 | `provenance`, `notes` | Free-form facts; drafts also record `defect.location_candidates` |
@@ -85,7 +85,7 @@ The miner gathers facts; people decide labels.
    commit reviewed with *changes requested* as head.
 3. **Confirm by hand**: check the evidence, write the one-sentence violated
    property, fix the location, remove leaked hindsight from `intent.md`, set
-   `review_status` to `confirmed` (or `excluded`), then run
+   `label_status` to `confirmed` (or `rejected`), then run
    `python -m evaluation.real_prs validate --data <data>`.
 
 Selection guidance: prefer changes to existing functions with cross-file
@@ -125,7 +125,7 @@ turned into a test). The file is bound to one run ID; scoring rejects stale file
 python -m evaluation.real_prs score --data <data>
 ```
 
-Scores the latest completed run of each non-excluded case:
+Scores the latest completed run of each case whose label is not `rejected`:
 
 | Metric | Definition |
 |---|---|
@@ -180,13 +180,15 @@ python -m evaluation.real_prs dashboard --data <data> --host 0.0.0.0 --port 8765
 serves a live, read-only page at `http://<host>:8765/` that refreshes every
 five seconds while `run-plan.sh`, the judge and scoring run. It shows:
 
-- **Dataset:** active, buggy, clean, needs-review, confirmed and excluded cases,
+- **Dataset:** active, buggy and clean cases, `label:inferred`, `label:confirmed` and `label:rejected` counts,
   sources, mined-candidate counts and invalid case files.
 - **NFV progress:** per-case run status and phase, and a properties
   progress bar from `property_completed` events in `worker.log` /
   `launcher.log` (falling back to `report.json`), with outcomes so far and
   failure diagnostics.
-  The case table links each reviewed PR and its fixed-by/reverted-by
+  Each case shows a colour-coded `label:inferred` (amber), `label:confirmed`
+  (green) or `label:rejected` (red; listed but not tracked) badge, filterable
+  under the Case header. The case table links each reviewed PR and its fixed-by/reverted-by
   evidence; columns sort on click, categorical columns have filters, a search
   box matches case, title, PR, evidence and outcomes, and the view is kept in
   the URL. **diff** buttons open the reviewed change (`git diff base head` in

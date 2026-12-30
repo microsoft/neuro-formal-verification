@@ -31,7 +31,7 @@ class StateTests(unittest.TestCase):
     def test_dataset_progress_and_results(self):
         with tempfile.TemporaryDirectory() as tmp:
             write_case(tmp, buggy_case("b1"))
-            write_case(tmp, buggy_case("b2", review_status="needs-human-review"))
+            write_case(tmp, buggy_case("b2", label_status="inferred"))
             write_case(tmp, clean_case("c1"))
             done = write_run(Path(tmp) / "runs" / "b1", "1" * 32, properties=[prop("P1", "refuted")],
                              findings=[finding("P1")])
@@ -48,7 +48,7 @@ class StateTests(unittest.TestCase):
         dataset = state["dataset"]
         self.assertEqual(dataset["cases"], 3)
         self.assertEqual(dataset["by_label"], {"buggy": 2, "clean": 1})
-        self.assertEqual(dataset["by_review_status"], {"confirmed": 2, "needs-human-review": 1})
+        self.assertEqual(dataset["by_label_status"], {"confirmed": 2, "inferred": 1})
         self.assertEqual(state["nfv"]["summary"], {"completed": 1, "running": 1, "not started": 1})
         rows = {row["case_id"]: row for row in state["nfv"]["cases"]}
         self.assertEqual((rows["b1"]["properties_completed"], rows["b1"]["properties_total"]), (1, 1))
@@ -96,13 +96,22 @@ class StateTests(unittest.TestCase):
         self.assertEqual(len(state["dataset"]["invalid"]), 1)
         self.assertIn("bad", state["dataset"]["invalid"][0])
 
-    def test_excluded_cases_are_counted_but_not_tracked(self):
+    def test_rejected_cases_are_listed_but_not_tracked(self):
         with tempfile.TemporaryDirectory() as tmp:
             write_case(tmp, buggy_case("b1"))
-            write_case(tmp, clean_case("c1", review_status="excluded"))
+            write_case(tmp, clean_case("c1", label_status="rejected"))
             state = dashboard.collect_state(tmp)
-        self.assertEqual(state["dataset"]["excluded"], 1)
-        self.assertEqual([row["case_id"] for row in state["nfv"]["cases"]], ["b1"])
+        self.assertEqual(state["dataset"]["cases"], 1)
+        self.assertEqual(state["dataset"]["rejected"], 1)
+        self.assertEqual([(r["case_id"], r["label_status"], r["status"]) for r in state["nfv"]["cases"]],
+                         [("b1", "confirmed", "not started"), ("c1", "rejected", "rejected")])
+        self.assertEqual(state["nfv"]["summary"], {"not started": 1})
+
+    def test_page_shows_label_status_badge_not_a_column(self):
+        self.assertNotIn("label:'Review'", dashboard.PAGE)
+        self.assertIn("'label:'+", dashboard.PAGE)
+        for status in ("inferred", "confirmed", "rejected"):
+            self.assertIn(".badge-" + status, dashboard.PAGE)
 
     def test_candidates_and_judge_progress(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,15 +137,15 @@ class ViewLogicTests(unittest.TestCase):
 
     ROWS = [
         {"case_id": "z3-2", "pr": 2, "title": "Fix bounds", "label": "buggy", "source": "fixed-later",
-         "review_status": "confirmed", "status": "running", "phase": "analyzing",
+         "label_status": "confirmed", "status": "running", "phase": "analyzing",
          "properties_completed": 1, "properties_total": 4, "outcomes": {"refuted": 1},
          "updated_at": "2026-12-30T10:00:00", "evidence": [{"kind": "fix", "ref": "#77"}]},
         {"case_id": "z3-10", "pr": 10, "title": "Speed up mul", "label": "clean", "source": "clean",
-         "review_status": "needs-human-review", "status": "completed", "phase": "finished",
+         "label_status": "inferred", "status": "completed", "phase": "finished",
          "properties_completed": 3, "properties_total": 3, "outcomes": {"verified": 3},
          "updated_at": "2026-12-30T11:00:00", "evidence": []},
         {"case_id": "z3-1", "pr": 1, "title": None, "label": "buggy", "source": "reverted",
-         "review_status": "confirmed", "status": "not started", "phase": None,
+         "label_status": "confirmed", "status": "not started", "phase": None,
          "properties_completed": 0, "properties_total": None, "outcomes": {},
          "updated_at": None, "evidence": []},
     ]

@@ -5,8 +5,8 @@
 
 The miner gathers FACTS (references, reverts, review rounds, file shapes,
 later fix commits). It never decides labels: candidates are drafted into
-cases marked `needs-human-review`, and a person (or reviewing agent) confirms
-the defect and its evidence. Only read-only `gh api` calls and local `git`
+cases whose label is `inferred`, and a person (or reviewing agent) confirms
+the defect and its evidence (`confirmed`) or rejects the case (`rejected`). Only read-only `gh api` calls and local `git`
 commands on an existing clone are used; no repository code is executed.
 """
 

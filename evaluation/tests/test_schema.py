@@ -37,15 +37,20 @@ class ValidateCaseTests(unittest.TestCase):
 
     def test_draft_buggy_case_may_have_incomplete_defect(self):
         defect = {**buggy_case()["defect"], "function": "", "property": ""}
-        case = buggy_case(review_status="needs-human-review", defect=defect)
+        case = buggy_case(label_status="inferred", defect=defect)
         self.assertEqual(schema.validate_case(case), [])
 
     def test_defect_lines_are_an_ordered_pair(self):
         defect = {**buggy_case()["defect"], "lines": [20, 10]}
         self.assertTrue(schema.validate_case(buggy_case(defect=defect)))
 
-    def test_unknown_review_status_is_rejected(self):
-        self.assertTrue(schema.validate_case(buggy_case(review_status="done")))
+    def test_label_status_values(self):
+        for status in ("inferred", "confirmed", "rejected"):
+            with self.subTest(status=status):
+                self.assertEqual(schema.validate_case(buggy_case(label_status=status)), [])
+        for status in ("done", "needs-human-review", "excluded"):
+            with self.subTest(status=status):
+                self.assertTrue(schema.validate_case(buggy_case(label_status=status)))
 
 
 class LoadCaseTests(unittest.TestCase):
@@ -53,10 +58,10 @@ class LoadCaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             write_case(tmp, buggy_case("z3-1"))
             write_case(tmp, clean_case("z3-2"))
-            write_case(tmp, clean_case("z3-3", review_status="excluded"))
+            write_case(tmp, clean_case("z3-3", label_status="rejected"))
             ids = [case["id"] for _, case in schema.iter_cases(tmp)]
             self.assertEqual(ids, ["z3-1", "z3-2"])
-            ids = [case["id"] for _, case in schema.iter_cases(tmp, include_excluded=True)]
+            ids = [case["id"] for _, case in schema.iter_cases(tmp, include_rejected=True)]
             self.assertEqual(ids, ["z3-1", "z3-2", "z3-3"])
 
     def test_id_must_match_directory(self):

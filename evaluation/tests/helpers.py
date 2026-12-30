@@ -14,7 +14,7 @@ def buggy_case(case_id="z3-1001", **overrides):
     case = {
         "id": case_id, "repository": "Z3Prover/z3", "pr": 1001,
         "base_sha": BASE, "head_sha": HEAD,
-        "label": "buggy", "source": "fixed-later", "review_status": "confirmed",
+        "label": "buggy", "source": "fixed-later", "label_status": "confirmed",
         "intent_file": "intent.md",
         "defect": {
             "path": "src/math/lp/lar_solver.cpp", "function": "get_bound",
@@ -31,7 +31,7 @@ def clean_case(case_id="z3-2002", **overrides):
     case = {
         "id": case_id, "repository": "Z3Prover/z3", "pr": 2002,
         "base_sha": BASE, "head_sha": HEAD,
-        "label": "clean", "source": "clean", "review_status": "confirmed",
+        "label": "clean", "source": "clean", "label_status": "confirmed",
         "intent_file": "intent.md", "defect": None,
     }
     case.update(overrides)
