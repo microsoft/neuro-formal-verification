@@ -190,6 +190,20 @@ attempt. Never reset a reserved attempt or automatically retry an uncertain
 comment/issue write. An already-running review cannot promise publication if
 the credential expires or access is revoked.
 
+### Hosted review dashboard
+
+The [hosted PR dashboard](https://microsoft.github.io/neuro-formal-verification/hosted.html)
+lists durable attempts, reviewed heads, publication receipts and failure diagnostics.
+Filter by repository/PR, attempt status or PR kind. **Pilot/test**, **Regular**
+and **Unclassified** are operator-maintained labels, not inferred from authors
+or branch names. Pilot/test PRs may contain genuine fixes; unclassified PRs have
+not been labeled. Published means a report was delivered, not that the source
+was proved correct; open its report for model-conditional property outcomes.
+
+The existing Pages workflow refreshes the dashboard after hosted runs, including
+failures, without inference or proof reruns. Reserved attempts can be running or
+interrupted; unattempted PRs and repository-installed reviews are not listed.
+
 ### Revoking consent or approval
 
 Removing the consent file, removing the registry entry, or changing its status
