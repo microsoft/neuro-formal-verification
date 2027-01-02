@@ -12,6 +12,10 @@ on:
         description: Initialize the durable state branch once, without reviewing PRs
         type: boolean
         default: false
+      pilot_pr:
+        description: Optional approved PR URL for a single manual pilot (works with hourly polling disabled)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -25,7 +29,8 @@ jobs:
   review:
     if: >-
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      (inputs.initialize_state || vars.NFV_HOSTED_ENABLED == 'true')
+      (inputs.initialize_state || vars.NFV_HOSTED_ENABLED == 'true' ||
+       (github.event_name == 'workflow_dispatch' && inputs.pilot_pr != ''))
     runs-on: ubuntu-22.04
     timeout-minutes: 330
     permissions:
@@ -89,10 +94,15 @@ jobs:
           NFV_HOSTED_STATE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NFV_HOSTED_GITHUB_TOKEN: ${{ secrets.NFV_HOSTED_GITHUB_TOKEN }}
           NFV_HOSTED_INFERENCE_TOKEN: ${{ github.token }}
+          NFV_HOSTED_PILOT_PR: ${{ inputs.pilot_pr }}
         run: |
+          args=()
+          if [[ -n "$NFV_HOSTED_PILOT_PR" ]]; then
+            args+=(--pilot-pr "$NFV_HOSTED_PILOT_PR")
+          fi
           python -m nfv_workflow.hosted poll --host "$GITHUB_REPOSITORY" \
             --discussion "$NFV_HOSTED_DISCUSSION" --model "$NFV_HOSTED_MODEL" \
-            --backend "$NFV_HOSTED_BACKEND" --max-attempts 5 --out .nfv-work/hosted
+            --backend "$NFV_HOSTED_BACKEND" --max-attempts 5 --out .nfv-work/hosted "${args[@]}"
       - name: Retain completed and interrupted evidence
         if: always() && !inputs.initialize_state
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

@@ -19,7 +19,7 @@ import subprocess
 import sys
 from urllib.parse import quote, unquote
 
-from .github import Abstain, GitHub, collect_pull_request, repository, sha
+from .github import Abstain, GitHub, collect_pull_request, pull_request_url, repository, sha
 
 CONSENT_PATH = ".github/nfv-consent.json"
 REGISTRY_PATH = ".github/nfv-hosted-repositories.json"
@@ -379,9 +379,10 @@ def run_review(bundle, output, model, backend):
 
 
 def poll(api, state, host, discussion, output, model, backend, max_attempts=5, runner=run_review,
-         clock=utcnow):
+         clock=utcnow, *, pilot_pr=None):
     if not 1 <= max_attempts <= DAILY_ATTEMPTS:
         raise Abstain(f"A hosted invocation must admit between 1 and {DAILY_ATTEMPTS} attempts")
+    selected = pull_request_url(pilot_pr) if pilot_pr is not None else None
     summary = {"admitted": 0, "daily_limit": DAILY_ATTEMPTS,
                "estimated_aic_per_attempt": ATTEMPT_AIC, "monthly_aic_limit": MONTHLY_AIC,
                "diagnostics": []}
@@ -390,6 +391,12 @@ def poll(api, state, host, discussion, output, model, backend, max_attempts=5, r
     entries = registry(state.api, host, discussion)
     summary["pending_repositories"] = sum(entry["status"] == "pending" for entry in entries.values())
     names = [name for name, entry in entries.items() if entry["status"] == "approved"]
+    if selected:
+        selected_name, selected_number = selected[0].lower(), selected[1]
+        if selected_name not in names:
+            raise Abstain("Pilot repository is not moderator-approved")
+        names = [selected_name]
+        summary["pilot_pr"] = pilot_pr
     registered = dict(state.value["repositories"])
     queues, configs, diagnostics = {}, {}, []
 
@@ -410,7 +417,16 @@ def poll(api, state, host, discussion, output, model, backend, max_attempts=5, r
             config["approval"] = entry
             state.value["repositories"][name] = config["repository_id"]
             configs[name] = config
-            pulls = api.pages(f"repos/{name}/pulls?state=open&sort=created&direction=asc", max_pages=10)
+            if selected:
+                key = f"{config['repository_id']}:{selected_number}"
+                if key in state.value["attempts"]:
+                    raise Abstain("Pilot PR already has a lifetime attempt; never reset or retry it")
+                pr = api.request(f"repos/{name}/pulls/{selected_number}")
+                if not eligible(pr, name) or pr["number"] != selected_number:
+                    raise Abstain("Pilot PR must be open, non-draft and from the same repository")
+                pulls = [pr]
+            else:
+                pulls = api.pages(f"repos/{name}/pulls?state=open&sort=created&direction=asc", max_pages=10)
             queues[name] = deque(pr for pr in pulls if eligible(pr, name)
                                  and f"{config['repository_id']}:{pr['number']}" not in state.value["attempts"])
         except Abstain as exc:
@@ -484,6 +500,7 @@ def main(argv=None):
             p.add_argument("--model", required=True)
             p.add_argument("--backend", choices=("dafny", "lean"), default="dafny")
             p.add_argument("--max-attempts", type=int, default=5)
+            p.add_argument("--pilot-pr", help="Review only this approved PR URL; preserve all admission gates")
     p = commands.add_parser("_review", help=argparse.SUPPRESS)
     p.add_argument("--bundle", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
@@ -521,7 +538,7 @@ def main(argv=None):
         output = args.out.resolve()
         output.mkdir(parents=True, exist_ok=True)
         summary = poll(GitHub(token), state, args.host, args.discussion, output,
-                       args.model, args.backend, args.max_attempts)
+                       args.model, args.backend, args.max_attempts, pilot_pr=args.pilot_pr)
         (output / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8", newline="\n")
         print(json.dumps(summary))
         return int(any(item["status"] in ("failed", "blocked") for item in summary["diagnostics"]))

@@ -6,6 +6,13 @@
       "status": "approved",
       "consent_url": "https://github.com/shuvendu-lahiri/VeriStruct/blob/main/.github/nfv-consent.json",
       "discussion_url": "https://github.com/microsoft/neuro-formal-verification/discussions/163#discussioncomment-21009704"
+    },
+    {
+      "repository": "microsoft/codamosa",
+      "repository_id": 591099659,
+      "status": "approved",
+      "consent_url": "https://github.com/microsoft/codamosa/blob/main/.github/nfv-consent.json",
+      "discussion_url": "https://github.com/microsoft/neuro-formal-verification/discussions/163#discussioncomment-21010352"
     }
   ]
 }

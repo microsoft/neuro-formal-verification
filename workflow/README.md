@@ -136,6 +136,11 @@ code, installing target dependencies or running target tests. Each PR's review
 worker is terminated after **60 minutes**, including extraction, verification,
 refutation, optional follow-ups and report generation.
 
+Operators can explicitly dispatch a single approved PR through the workflow's
+`pilot_pr` URL input, without enabling hourly polling. This preserves consent,
+approval, budgets and the one-lifetime-attempt rule; it never falls back to
+reviewing other PRs.
+
 Removing the consent file, removing the registry entry, or changing its status
 to `pending` blocks new analysis or publication once detected. Only approved
 entries are selected for PR scanning; pending entries receive no target API
