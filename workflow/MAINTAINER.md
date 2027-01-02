@@ -38,7 +38,9 @@ Operator activation:
    repository is reviewed. There is no PAT or cached-user fallback. The same
    job token also checkpoints the NFV-owned state branch; it cannot publish
    across arbitrary target repositories. The separate publication credential
-   remains necessary.
+   remains necessary. Follow the
+   [publication-token and organization-policy steps](README.md#hosted-publication-credentials-and-organization-policies),
+   including target lifetime limits, SAML SSO authorization and credential rotation.
 3. Configure `NFV_MODEL` (default `gpt-5.6-sol`) and optionally `NFV_BACKEND`
    (`dafny` or `lean`). Both pinned verifiers are installed by the workflow.
 4. Manually dispatch **NFV consent-based hosted reviews** with

@@ -141,6 +141,57 @@ Operators can explicitly dispatch a single approved PR through the workflow's
 approval, budgets and the one-lifetime-attempt rule; it never falls back to
 reviewing other PRs.
 
+### Hosted publication credentials and organization policies
+
+These steps are for **NFV operators**, not enrolling repository owners.
+`NFV_HOSTED_GITHUB_TOKEN` is an NFV-owned GitHub credential for reading public
+target repositories and posting comments/issues. It is separate from the host's
+short-lived `GITHUB_TOKEN`, which provides organization-billed inference and
+ledger access. Target owners supply no token.
+
+1. Sign into the approved NFV publication account and open
+   [personal access tokens (classic)](https://github.com/settings/tokens).
+   Classic tokens are PATs; fine-grained PATs have limitations for contributing
+   to unrelated public repositories without collaborator access.
+2. Generate a classic PAT with a unique note, a short expiration and
+   `public_repo` scope. Do not select full `repo`, `workflow` or administrative
+   scopes. `public_repo` still grants broad access to public repositories where
+   the account has permissions; prefer a dedicated, minimally privileged
+   service account.
+3. Respect each target organization's token policy. The Microsoft Open Source
+   enterprise enforces a maximum classic-PAT lifetime of **8 days**; use
+   **7 days** for this pilot. Other organizations may impose different limits
+   or prohibit classic PATs. Follow the current API diagnostic rather than
+   changing target policies.
+4. For SAML-protected targets, find the token's **Configure SSO** menu and
+   **Authorize** the target organization, completing organizational sign-in if
+   prompted. A newly generated or regenerated token may require authorization
+   again. If no organization is available, establish the account's organizational
+   SSO identity or contact its administrators; consent does not bypass SSO.
+5. In the **NFV host repository**, open **Settings > Secrets and variables >
+   Actions** and create or update the repository secret
+   `NFV_HOSTED_GITHUB_TOKEN`. Paste the token only into that secret field, never
+   into a discussion, PR, source file or agent conversation. Secret presence
+   alone does not prove the token works.
+6. Track expiration and rotate the secret before it expires. Do not revoke an
+   old token until its other uses are understood. Verify access and publication
+   through a separately authorized pilot; keep hourly polling disabled until
+   configuration and applicable service-policy approval are confirmed.
+
+A public repository can still reject authenticated requests under enterprise
+token-lifetime rules, SAML enforcement, interaction restrictions or other
+organization policies. A `403` reporting excessive token lifetime requires a
+compliant replacement token; a `403` reporting SAML enforcement requires SSO
+authorization. Neither is an inference-billing failure.
+
+Before dispatching again after a credential fix, inspect the hosted ledger:
+only a failure **before reservation** leaves the PR eligible for another
+attempt. Never reset a reserved attempt or automatically retry an uncertain
+comment/issue write. An already-running review cannot promise publication if
+the credential expires or access is revoked.
+
+### Revoking consent or approval
+
 Removing the consent file, removing the registry entry, or changing its status
 to `pending` blocks new analysis or publication once detected. Only approved
 entries are selected for PR scanning; pending entries receive no target API
