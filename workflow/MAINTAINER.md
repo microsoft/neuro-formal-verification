@@ -8,6 +8,175 @@ To review a PR, choose [AW-based or Docker-based review](README.md#choose-how-to
 Installing the AW reviewer in a repository? Use [onboarding](ONBOARDING.md).
 Repository variables and secrets are in [configuration](REFERENCE.md).
 
+## Hosted review service
+
+`.github/workflows/nfv-hosted.yml` is a separate, centrally operated prototype,
+not part of the client AW installation. It runs hourly or by manual dispatch
+from the NFV host repository's default branch, only after explicit enablement.
+It never starts from target PR events. Do not enable it or run a billable pilot
+merely to test implementation changes.
+
+Operator activation:
+
+1. Create and pin an NFV signup discussion. Participants post `owner/repo` and
+   a link to the [consent file](README.md#hosted-opt-in-review) on their current
+   default branch as a top-level comment. Set the host repository variable
+   `NFV_HOSTED_DISCUSSION` to that discussion's number. Moderators manually
+   record requests and approve repositories through the registry below.
+2. Configure the **NFV-owned** secret `NFV_HOSTED_GITHUB_TOKEN` for public-source
+   inspection and target publication.
+   A dedicated service account's classic PAT with `public_repo` can participate
+   where ordinary public contributors are allowed. Fine-grained PATs do not
+   generally support contributions to unrelated public repositories. Observe
+   organization token policies, interaction restrictions and API rate limits;
+   never request repository-owner credentials or widen a client policy.
+   The host must be organization-owned, with its existing **Allow use of
+   Copilot CLI billed to the organization** policy permitting the selected
+   model. Inference uses the host job's short-lived `GITHUB_TOKEN` with
+   `copilot-requests: write`, not `secrets.COPILOT_GITHUB_TOKEN`. This meters
+   requests directly to the NFV host organization, regardless of which public
+   repository is reviewed. There is no PAT or cached-user fallback. The same
+   job token also checkpoints the NFV-owned state branch; it cannot publish
+   across arbitrary target repositories. The separate publication credential
+   remains necessary.
+3. Configure `NFV_MODEL` (default `gpt-5.6-sol`) and optionally `NFV_BACKEND`
+   (`dafny` or `lean`). Both pinned verifiers are installed by the workflow.
+4. Manually dispatch **NFV consent-based hosted reviews** with
+   `initialize_state=true`. This creates `nfv-hosted-state` and its ledger,
+   without inference or target writes. Reinitialization refuses an existing
+   branch. Back up the ledger; never delete, reset, merge or rewrite it to
+   recover from errors. Restrict its modification to trusted operators.
+5. After inspecting setup and approving service spending, set
+   `NFV_HOSTED_ENABLED=true`. Leaving it unset keeps polling disabled.
+   Setting it to `false` stops subsequent invocations; cancel an active job
+   separately for an immediate operator stop. Revoke a target's consent file
+   to suppress its pending publications at their next consent check.
+
+### Moderator approval
+
+The public `.github/nfv-hosted-repositories.json` on the NFV host's current
+default branch is the authoritative enrollment list. It starts empty.
+Discussion comments, replies, reactions and historical ledger entries never
+authorize a review. The workflow does not enumerate discussion comments;
+discovery volume therefore cannot block already-approved repositories.
+
+Moderators inspect signup comments manually and add a `pending` record, then
+change it to `approved` only after checking the repository and its consent.
+For example:
+
+```json
+{
+  "repositories": [
+    {
+      "repository": "owner/project",
+      "repository_id": 123456789,
+      "status": "pending",
+      "consent_url": "https://github.com/owner/project/blob/main/.github/nfv-consent.json",
+      "discussion_url": "https://github.com/microsoft/neuro-formal-verification/discussions/42#discussioncomment-123"
+    }
+  ]
+}
+```
+
+Use the actual canonical repository name, numeric ID, current-default-branch
+consent link and signup-comment permalink in the configured discussion.
+Retrieve the ID with `gh api repos/owner/project --jq .id`; a link or commenter
+identity alone does not establish consent. Do not copy an upstream consent
+file's repository identity into a fork's approval. `main` above is illustrative:
+use the repository's actual default branch. The consent schema is unchanged.
+
+Merge registry updates through the NFV host's trusted default-branch review
+process. Protect this file through branch protections and trusted reviewers;
+approval authority belongs to host registry maintainers, not target-repository
+contributors or discussion participants. Its public `pending`/`approved`
+statuses are the signup queue; requests not yet entered remain unprocessed.
+Only approved entries trigger target API checks, PR capture or inference.
+Existing enrollments also need explicit registry approval.
+
+The service reads the registry from an immutable snapshot of the host's current
+default branch, not from a PR or the workflow's potentially older checkout.
+It rereads approval before admission, inference and each target write.
+Changing an entry to `pending` or removing it suppresses further work once
+observed, without erasing accounting or lifetime attempt deduplication.
+A running worker may finish computing; publication still requires current
+approval and consent. Revocation checks and writes cannot be atomic.
+Changing a target's default branch requires updating its approved consent link.
+Missing, invalid or inaccessible registry data stops work with diagnostics.
+
+The ledger uses compare-and-swap file updates before inference, with
+non-cancelling workflow concurrency. Every PR's numeric repository ID and
+number identify one lifetime attempt; reservation records retain snapshot SHAs,
+authorized delivery policy, moderator registry entry, timestamp, estimated AIC,
+status and publication receipts. Failed, timed-out, skipped and interrupted attempts retain their
+charge. An uncertain target write is marked before sending and is not retried
+automatically. Inspect these records and retained evidence manually rather
+than deleting reservations. State commits use `[skip ci]` so checkpoints do
+not start unrelated push CI.
+
+The worker receives the explicit host installation token for organization
+inference, not the separate publication secret, a Copilot PAT or Actions-runtime
+credentials. This token also carries the host job's contents-write permission;
+the model has no tools and target source is never executed. The SDK is started
+with that exact token and cached-user authentication disabled; installation
+authentication does not require an individual login. Authentication/policy/model
+denials stop the review rather than selecting another credential.
+The worker uses tool-free extraction and the shared native review engine;
+deterministic `comment.md` is published verbatim. Each invocation admits at most
+five sequential attempts, with a hard **60-minute review-worker deadline**
+covering extraction, proofs, optional follow-ups and report generation.
+Expiry terminates the worker process tree, consumes its reservation and
+prevents publication of an incomplete report. Discovery, source capture and
+publication are separate bounded GitHub API operations.
+Its repository cursor survives invocations, including a daily cutoff partway
+through a round. A large repository therefore cannot monopolize selection
+while other repositories have eligible PRs. Empty and inactive repositories
+do not consume inference slots. Consent checks and GitHub API calls are still
+subject to availability; hourly scheduling is best effort, not a throughput SLA.
+
+Evidence and diagnostics are uploaded for 30 days. Missing/corrupt state,
+CAS conflicts and capacity exhaustion stop admission rather than reset
+accounting. The prototype bounds the moderator registry to 1000 entries and
+256 KB, open PRs to 1000 per repository, and the durable ledger to 12 MB.
+Inspect and plan a lossless state migration before reaching capacity; never truncate dedup or
+budget history. Public repositories only; publication is advisory and never
+creates a required check in the target repository.
+
+### Hosted review budget and daily cutoff
+
+The operating assumption is **500 AIC per attempt** and a calendar-month quota
+of **1,000,000 AIC**. The admission plan is:
+
+| Limit | Amount |
+|---|---:|
+| Daily attempts, across all repositories | 10 |
+| Daily estimated reservation | 5,000 AIC |
+| Maximum in a 28-day month | 140,000 AIC |
+| Maximum in a 29-day month | 145,000 AIC |
+| Maximum in a 30-day month | 150,000 AIC |
+| Maximum in a 31-day month | 155,000 AIC |
+| Headroom in a 31-day month | 845,000 AIC (84.5%) |
+
+Before each attempt, persist a 500-AIC reservation. Stop admitting when either
+10 attempts have been reserved that UTC day or the next reservation would
+exceed 1,000,000 AIC for the UTC month. At 00:00 UTC, daily admission resumes;
+at the calendar-month boundary monthly accounting starts a new period without
+erasing prior attempts. Unused daily slots do not carry over. A new day resumes
+after the last admitted repository, not at the start of the list.
+
+These are **estimated admission limits, not provider-measured billing or a
+hard per-review 500-AIC cap**. Extraction, translation, repairs, presentation and
+optional follow-ups all contribute to actual usage. Keep the 845,000-AIC
+headroom unallocated; compare actual provider usage with reservations daily.
+Pause admission if overruns or other workloads threaten the remaining quota,
+and lower the daily cutoff or increase the reservation based on observed
+costs before resuming. Use an available provider-side spending cap for a hard
+account-level limit; this ledger cannot account for spending by other
+workflows or credentials. Do not silently use the buffer to increase the
+10-attempt daily limit. Organization-billed CLI requests do not use an
+individual's Copilot budget; monitor the NFV host organization's usage and
+applicable cost-center budgets. See GitHub's
+[organization billing documentation](https://docs.github.com/en/copilot/concepts/agent-capabilities/agent-powered-workflows-and-operations/copilot-cli-in-github-actions).
+
 ## Self-review configuration
 
 This repository uses the existing `nfv-pr-review` and `nfv-source-context`
@@ -72,7 +241,7 @@ NFV remains advisory, never a required merge check.
 
 ## Connected NFV workflows
 
-AW review, local review and the benchmark share the native PR-review engine,
+AW review, local review, hosted review and the benchmark share the native PR-review engine,
 but differ in input preparation and publication:
 
 ```mermaid
@@ -86,6 +255,8 @@ flowchart TD
   Local["Local skill: change + intent or PR URL"] --> LocalCapture["Capture immutable source blobs"]
   Hints["Optional context manifest"] -.-> LocalCapture
   LocalCapture --> Extract
+  Hosted["Pinned signup + default-branch consent"] --> HostedCapture["Hosted admission + immutable PR snapshot"]
+  HostedCapture --> Extract
 
   Extract --> Engine["Shared PR-review engine"]
   Engine --> Freeze["Translate, validate and freeze model"]
@@ -97,6 +268,7 @@ flowchart TD
   Outcomes --> Evidence
   Evidence --> AWPublish["AW review: publish PR comment"]
   Evidence --> LocalReport["Local review: Markdown report only"]
+  Evidence --> HostedPublish["Hosted review: consent-checked PR comment and/or issue"]
 
   Bench["Frozen 206-entry benchmark"] --> Blind["Label-blinded cases + supplied specifications"]
   Blind --> Shards["Isolated shard workers"]
@@ -111,7 +283,9 @@ Only the selected mode's output path runs. The benchmark skips PR intent
 extraction and repository-context gathering; it uses supplied specifications.
 Only AW review runs the dedicated source-context agent. Local review accepts
 optional path/symbol hints, recaptured as immutable source rather than trusted
-prose contracts. Both Docker and AW support native Dafny and Lean pipelines.
+prose contracts. Hosted review uses the same API-only capture as local PR review,
+without the AW source-context session. Docker, AW and hosted review support
+native Dafny and Lean pipelines.
 Operational failures are retained separately from formal model outcomes.
 NFV proofs and refutations concern translated models under stated assumptions,
 not source-correctness proofs or confirmed source bugs.

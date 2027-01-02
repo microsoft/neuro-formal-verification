@@ -12,7 +12,7 @@ from nfv.shared.copilot_client import CopilotChat, LLMResponse
 from nfv.shared.account import Account, AccountError, check_account
 
 from .github import Abstain
-from .inference_policy import inference_policy
+from .inference_policy import hosted_organization_token, inference_policy
 from .outcomes import InferenceFailure
 
 
@@ -39,9 +39,17 @@ class WorkflowChat(CopilotChat):
         return response
 
     async def start(self):
+        organization_token = hosted_organization_token()
+        if organization_token and self._provider:
+            raise Abstain("Hosted organization billing cannot use a provider or PAT fallback")
         if not self._provider and os.environ.get("GITHUB_ACTIONS") != "true":
             return await super().start()
         options = {}
+        if organization_token:
+            options.update(github_token=organization_token, use_logged_in_user=False,
+                           env={key: value for key, value in os.environ.items()
+                                if key not in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
+                                               "NFV_HOSTED_INFERENCE_TOKEN")})
         if self._provider and os.environ.get("GITHUB_AW") == "true" and os.environ.get("COPILOT_SDK_URI"):
             token = os.environ.get("COPILOT_CONNECTION_TOKEN")
             if not token:
@@ -56,16 +64,21 @@ class WorkflowChat(CopilotChat):
         try:
             status = await self._client.get_auth_status()
             login = getattr(status, "login", None)
-            if not status.isAuthenticated or not login:
+            if organization_token:
+                if not status.isAuthenticated:
+                    raise Abstain("Organization Copilot authentication failed; no PAT fallback")
+            elif not status.isAuthenticated or not login:
                 raise Abstain("Dedicated Copilot credential has no authenticated identity")
-            self.account = Account(login=login)
-            try:
-                check_account(self.account, allow_emu=self._allow_emu)
-            except AccountError:
-                raise Abstain("Copilot identity violates NFV_EXPECTED_LOGIN / NFV_ALLOW_EMU policy") from None
+            else:
+                self.account = Account(login=login)
+                try:
+                    check_account(self.account, allow_emu=self._allow_emu)
+                except AccountError:
+                    raise Abstain("Copilot identity violates NFV_EXPECTED_LOGIN / NFV_ALLOW_EMU policy") from None
             available = {model.id for model in await self._client.list_models()}
             if self._model not in available:
-                raise Abstain("Configured NFV_MODEL is unavailable to the dedicated Copilot credential")
+                credential = "organization" if organization_token else "dedicated"
+                raise Abstain(f"Configured NFV_MODEL is unavailable to the {credential} Copilot credential")
         except BaseException:
             await self.stop()
             raise

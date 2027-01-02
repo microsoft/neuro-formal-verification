@@ -22,8 +22,9 @@ does not establish correctness.
 |---|---|---|---|
 | **AW-based review** | GitHub Actions, automatically on eligible PRs | One evidence-linked PR comment | [AW setup](#aw-based-review) |
 | **Docker-based review** | Your machine, on request from a coding agent | Local Markdown report and native evidence | [Docker skill setup](#docker-based-review) |
+| **Hosted opt-in review** | NFV-operated Actions, for consenting public repositories | PR comments and/or issues | [Signup and consent](#hosted-opt-in-review) |
 
-Both use the PR-review engine for intent/property extraction, model-validation,
+All three use the PR-review engine for intent/property extraction, model-validation,
 verification and witnessed refutation with Dafny or Lean. Docker review does
 not require AW, Actions workflows or an NFV installation in the target
 repository. It does not run the nightly benchmark unless `--benchmark` is
@@ -80,6 +81,79 @@ evidence, selected/omitted functions and per-function gaps; property evidence an
 the report label bug-fix versus preservation obligations. Extraction coverage
 does not establish that every regression or intended correction was checked.
 Benchmarks use their supplied properties and do not classify patches.
+
+## Hosted opt-in review
+
+This prototype service uses NFV-owned infrastructure, credentials and inference
+credits. Repository owners do not install AW or a GitHub App, supply secrets,
+or grant NFV collaborator access. They can install the AW reviewer independently
+later. Inference is billed directly to the **NFV host organization**, not the
+target repository or an individual's Copilot seat. Availability requires
+[operator activation](MAINTAINER.md#hosted-review-service).
+
+To sign up:
+
+1. Add `.github/nfv-consent.json` to your repository's default branch:
+
+   ```json
+   {
+     "repository": "owner/project",
+     "delivery": "pr-comment",
+     "if_merged": "issue"
+   }
+   ```
+
+2. Add a top-level comment to the NFV operators' pinned signup discussion
+   containing `owner/project` and a GitHub link to that consent file on the
+   current default branch (often `main`, but not necessarily).
+3. An NFV moderator reviews the request and records it as `pending` or
+   `approved` in the host's public
+   [repository registry](../.github/nfv-hosted-repositories.json).
+   Requests are processed manually; posting a comment does not automatically
+   create a registry entry. Reviews start only after explicit approval.
+
+The discussion is an intake channel, not an authorization source. The service
+does not scan discussion comments: moderators maintain the registry separately,
+so discussion flooding cannot interrupt reviews of approved repositories.
+Both moderator approval and valid consent on the current default branch are
+required. The `repository` must match its canonical GitHub name, preventing a fork
+from inheriting its parent's consent. These three fields are required; there is
+no `version` field. `delivery` accepts `pr-comment`, `issue` or `both`;
+`if_merged` accepts `issue` or `skip` and overrides delivery after merge.
+Closed-unmerged PRs are not published to. Issues contain the same generated
+report as PR comments; NFV never posts an approval or change-request review.
+Repository interaction restrictions and disabled issues can prevent delivery.
+
+NFV scans approved, consenting repositories for non-draft, same-repository open PRs.
+Fork PRs, private repositories and archived repositories are excluded.
+It selects the oldest unattempted PR in each repository, cycling round-robin
+with a durable cursor between runs. It admits at most **10 attempts per UTC day**
+across the whole service, including failures and interruptions. Each PR has
+one automatic attempt, even after pushes or later consent changes. Publication
+is suppressed if the PR head changed after capture. Source remains immutable,
+inspection-only data; the engine supports Dafny and Lean without executing PR
+code, installing target dependencies or running target tests. Each PR's review
+worker is terminated after **60 minutes**, including extraction, verification,
+refutation, optional follow-ups and report generation.
+
+Removing the consent file, removing the registry entry, or changing its status
+to `pending` blocks new analysis or publication once detected. Only approved
+entries are selected for PR scanning; pending entries receive no target API
+checks or inference. Consent, delivery preferences and current moderator
+approval are rechecked before analysis and each publication. A review already
+in flight may finish computing, but cannot publish after observed revocation. A
+check followed by a write is not atomic with GitHub: removal or merge in that
+small interval cannot recall a write already sent. Malformed or inaccessible
+consent pauses work with diagnostics. Existing comments/issues are not deleted.
+NFV retains registered repository identities and makes lightweight consent
+checks for approved entries, so restoring a valid file can resume service
+without another signup while approval remains valid. Existing ledger entries
+alone never authorize a review. A default-branch change requires the moderator
+to update the approved consent link; repository transfers require operator
+inspection and renewed enrollment.
+
+See [privacy and data handling](../PRIVACY) and the
+[daily/monthly cutoff plan](MAINTAINER.md#hosted-review-budget-and-daily-cutoff).
 
 ## AW-based review
 

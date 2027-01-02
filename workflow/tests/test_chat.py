@@ -139,6 +139,61 @@ class WorkflowChatTests(unittest.TestCase):
                 self.assertNotIn("test-user", str(error.exception))
                 client.stop.assert_awaited_once()
 
+    def test_hosted_organization_auth_uses_explicit_installation_token_without_user_identity(self):
+        from nfv_workflow import cli
+        environment = {"GITHUB_ACTIONS": "true", "NFV_HOSTED_BILLING": "organization",
+                       "NFV_HOSTED_OWNER_TYPE": "Organization",
+                       "NFV_HOSTED_INFERENCE_TOKEN": "job-token",
+                       "COPILOT_GITHUB_TOKEN": "must-not-use-pat",
+                       "GH_TOKEN": "must-not-use-gh", "GITHUB_TOKEN": "must-not-use-other-token"}
+        client = SimpleNamespace(
+            start=AsyncMock(), stop=AsyncMock(),
+            get_auth_status=AsyncMock(return_value=SimpleNamespace(isAuthenticated=True, login=None)),
+            list_models=AsyncMock(return_value=[SimpleNamespace(id="test-model")]))
+        async def exercise():
+            async with cli.inference_chat("test-model", "extraction") as chat:
+                self.assertIsNone(chat.account)
+        with patch.dict(os.environ, environment, clear=True), \
+                patch("nfv_workflow.chat.CopilotClient", return_value=client) as constructor, \
+                patch("nfv_workflow.chat.check_account", side_effect=AssertionError("Individual billing")):
+            asyncio.run(exercise())
+        self.assertEqual(constructor.call_args.kwargs["github_token"], "job-token")
+        self.assertFalse(constructor.call_args.kwargs["use_logged_in_user"])
+        for name in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "NFV_HOSTED_INFERENCE_TOKEN"):
+            self.assertNotIn(name, constructor.call_args.kwargs["env"])
+        client.list_models.assert_awaited_once()
+        client.stop.assert_awaited_once()
+
+    def test_hosted_organization_auth_rejects_missing_token_even_with_a_pat(self):
+        from nfv_workflow import cli
+        from nfv_workflow.github import Abstain
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "NFV_HOSTED_BILLING": "organization",
+                                    "NFV_HOSTED_OWNER_TYPE": "Organization",
+                                    "COPILOT_GITHUB_TOKEN": "must-not-use-pat"}, clear=True), \
+                patch("nfv_workflow.chat.CopilotClient") as constructor:
+            with self.assertRaisesRegex(Abstain, "no PAT fallback"):
+                cli.inference_chat("test-model", "extraction")
+        constructor.assert_not_called()
+
+    def test_hosted_organization_denial_stops_without_retrying_an_individual_account(self):
+        from nfv_workflow.chat import WorkflowChat
+        from nfv_workflow.github import Abstain
+        environment = {"GITHUB_ACTIONS": "true", "NFV_HOSTED_BILLING": "organization",
+                       "NFV_HOSTED_OWNER_TYPE": "Organization",
+                       "NFV_HOSTED_INFERENCE_TOKEN": "job-token",
+                       "COPILOT_GITHUB_TOKEN": "must-not-use-pat"}
+        client = SimpleNamespace(start=AsyncMock(), stop=AsyncMock(),
+                                 get_auth_status=AsyncMock(return_value=SimpleNamespace(
+                                     isAuthenticated=False, login=None)),
+                                 list_models=AsyncMock())
+        with patch.dict(os.environ, environment, clear=True), \
+                patch("nfv_workflow.chat.CopilotClient", return_value=client) as constructor:
+            with self.assertRaisesRegex(Abstain, "no PAT fallback"):
+                asyncio.run(WorkflowChat(model="test-model").start())
+        constructor.assert_called_once()
+        client.stop.assert_awaited_once()
+        client.list_models.assert_not_called()
+
     def test_proxy_requests_use_fresh_tool_free_sessions_without_copilot_auth_probes(self):
         try:
             from copilot.generated.session_events import SessionEventType
