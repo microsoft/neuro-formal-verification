@@ -340,7 +340,7 @@ th, td {{ padding: 14px 12px; }} }}
 </style></head><body>
 <header class="topbar"><nav><a class="brand" href="#leaderboard">NFV / micro-bench</a>
 {link(home, "GitHub")} {link("https://arxiv.org/abs/2608.21516", "Paper")}
-<a href="#metrics">About the benchmark</a></nav></header>
+<a href="#metrics">About the benchmark</a><a href="hosted.html">Hosted PR reviews</a></nav></header>
 <main><header class="hero"><span class="eyebrow">Neuro-formal verification benchmark</span>
 <h1>nfv-micro-bench<br><span>Leaderboard</span></h1>
 <p>How well can AI systems prove or refute program properties?

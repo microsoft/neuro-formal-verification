@@ -1392,7 +1392,7 @@ class BenchmarkTests(unittest.TestCase):
     def test_pages_workflow_is_default_branch_only_and_separates_deployment_privileges(self):
         workflow = (ROOT / ".github/workflows/nfv-benchmark-pages.yml").read_text(encoding="utf-8")
         build, deploy = workflow.split("\n  deploy:", 1)
-        self.assertIn('workflows: ["NFV nightly micro-benchmark"]', build)
+        self.assertIn('workflows: ["NFV nightly micro-benchmark", "NFV consent-based hosted reviews"]', build)
         self.assertIn("types: [completed]", build)
         self.assertIn("github.event.workflow_run.head_branch == 'dev'", build)
         self.assertNotIn("github.event.workflow_run.conclusion == 'success'", build)
@@ -1404,6 +1404,10 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn('site --repository "$GITHUB_REPOSITORY" --dataset paper/data/nl2post_safe.json --out _site', build)
         self.assertNotIn("paths:", build)
         self.assertIn("--hold-backend-until-merged lean=117", build)
+        self.assertIn('nfv_workflow.hosted_dashboard --repository "$GITHUB_REPOSITORY" '
+                      '--out _site --kinds .github/nfv-hosted-pr-kinds.json', build)
+        self.assertLess(build.index("nfv_workflow.hosted_dashboard"),
+                        build.index("actions/upload-pages-artifact"))
         self.assertIn("pull-requests: read", build)
         self.assertIn("discussions: read", build)
         self.assertNotIn("pages: write", build)

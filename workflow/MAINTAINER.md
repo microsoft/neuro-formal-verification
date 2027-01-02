@@ -16,6 +16,13 @@ from the NFV host repository's default branch, only after explicit enablement.
 It never starts from target PR events. Do not enable it or run a billable pilot
 merely to test implementation changes.
 
+The [hosted dashboard](https://microsoft.github.io/neuro-formal-verification/hosted.html)
+is generated read-only from `nfv-hosted-state` by the existing Pages deployment,
+after successful or failed hosted runs. Maintain PR classifications in
+`.github/nfv-hosted-pr-kinds.json`: canonical PR URLs map to `pilot` or `regular`;
+missing entries remain unclassified. These labels never affect admission,
+proof acceptance or accounting. Do not edit the ledger to classify PRs.
+
 Operator activation:
 
 1. Create and pin an NFV signup discussion. Participants post `owner/repo` and

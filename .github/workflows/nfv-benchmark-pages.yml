@@ -5,7 +5,7 @@ name: NFV benchmark leaderboard
 on:
   workflow_dispatch:
   workflow_run:
-    workflows: ["NFV nightly micro-benchmark"]
+    workflows: ["NFV nightly micro-benchmark", "NFV consent-based hosted reviews"]
     types: [completed]
     branches: [dev]
   push:
@@ -46,6 +46,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PYTHONPATH: workflow/src
         run: python -m nfv_workflow.benchmark site --repository "$GITHUB_REPOSITORY" --dataset paper/data/nl2post_safe.json --out _site --hold-backend-until-merged lean=117
+      - name: Render hosted review dashboard from the durable ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: workflow/src
+        run: python -m nfv_workflow.hosted_dashboard --repository "$GITHUB_REPOSITORY" --out _site --kinds .github/nfv-hosted-pr-kinds.json
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: _site
@@ -61,6 +66,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy benchmark leaderboard and card
+      - name: Deploy leaderboard, hosted dashboard and card
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
