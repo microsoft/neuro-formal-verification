@@ -1279,6 +1279,9 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("--max-attempts 5", source)
         self.assertIn("include-hidden-files: true", source)
         self.assertIn("Poll moderator-approved repositories", source)
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.pilot_pr != ''", source)
+        self.assertIn('NFV_HOSTED_PILOT_PR: ${{ inputs.pilot_pr }}', source)
+        self.assertIn('args+=(--pilot-pr "$NFV_HOSTED_PILOT_PR")', source)
 
     def test_terminal_failure_channels_are_registered_without_allowing_duplicate_comments(self):
         value = self.lock().split("GH_AW_VALIDATION_JSON: |", 1)[1].lstrip()

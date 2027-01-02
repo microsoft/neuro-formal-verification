@@ -54,6 +54,14 @@ Operator activation:
 
 ### Moderator approval
 
+For a separately authorized one-PR pilot, leave `NFV_HOSTED_ENABLED=false`
+and manually dispatch `nfv-hosted.yml` with `pilot_pr` set to the canonical
+GitHub PR URL. This explicit dispatch runs without enabling hourly polling.
+It inspects only that PR in its approved repository, preserving current consent,
+approval, daily/monthly accounting, lifetime deduplication and publication gates.
+An ineligible or already-attempted PR produces diagnostics; never fall back to
+other PRs or reset the ledger. The CLI equivalent is `poll --pilot-pr URL`.
+
 The public `.github/nfv-hosted-repositories.json` on the NFV host's current
 default branch is the authoritative enrollment list. It starts empty.
 Discussion comments, replies, reactions and historical ledger entries never

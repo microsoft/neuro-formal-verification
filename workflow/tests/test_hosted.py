@@ -303,12 +303,13 @@ class PublicationTests(unittest.TestCase):
 
 
 class PollTests(unittest.TestCase):
-    def run_poll(self, names, state, *, max_attempts=5, runner=None, consent=None, registrations=None):
+    def run_poll(self, names, state, *, max_attempts=5, runner=None, consent=None, registrations=None,
+                 pilot_pr=None, latest=None):
         api = Mock()
         api.pages.side_effect = lambda path, **kwargs: [
             pull(path.split("/pulls?")[0][6:], number) for number in range(1, 61)]
-        api.request.side_effect = lambda path: pull(
-            path.split("/pulls/")[0][6:], int(path.rsplit("/", 1)[1]))
+        api.request.side_effect = latest or (lambda path: pull(
+            path.split("/pulls/")[0][6:], int(path.rsplit("/", 1)[1])))
         ids = {name: index for index, name in enumerate(sorted(names), 1)}
         entries = {name: registration(name, ids[name]) for name in names}
         policy = consent or (lambda api, name, expected_id=None: configuration(name, ids[name]))
@@ -325,8 +326,53 @@ class PollTests(unittest.TestCase):
                 patch.object(hosted, "collect_pull_request", side_effect=capture), \
                 patch.object(hosted, "publish", return_value="published"):
             summary = hosted.poll(api, state, "nfv/service", 42, Path("evidence"),
-                                  "test-model", "dafny", max_attempts, runner or run, lambda: NOW)
+                                  "test-model", "dafny", max_attempts, runner or run, lambda: NOW,
+                                  pilot_pr=pilot_pr)
         return summary, snapshots, api
+
+    def test_pilot_selects_only_requested_pr_without_scanning_other_repositories(self):
+        state = ledger()
+        url = "https://github.com/b/repo/pull/42"
+        summary, snapshots, api = self.run_poll(["a/repo", "b/repo"], state, pilot_pr=url)
+        self.assertEqual(summary["admitted"], 1)
+        self.assertEqual(snapshots, [url])
+        api.pages.assert_not_called()
+        self.assertTrue(all(item.args[0] == "repos/b/repo/pulls/42"
+                            for item in api.request.call_args_list))
+        self.assertEqual(list(state.value["attempts"]), ["2:42"])
+        self.assertEqual(list(state.value["repositories"]), ["b/repo"])
+        summary, snapshots, _ = self.run_poll(["a/repo", "b/repo"], state, pilot_pr=url)
+        self.assertEqual(summary["admitted"], 0)
+        self.assertFalse(snapshots)
+        self.assertEqual(summary["diagnostics"][0]["status"], "blocked")
+
+    def test_pilot_preserves_approval_eligibility_and_quota_checks(self):
+        url = "https://github.com/a/repo/pull/42"
+        runner = Mock()
+        with self.assertRaisesRegex(Abstain, "moderator-approved"):
+            self.run_poll(["a/repo"], ledger(), pilot_pr=url, runner=runner,
+                          registrations=lambda *args: {"a/repo": registration("a/repo", status="pending")})
+        for latest in (pull("a/repo", 42, draft=True), pull("a/repo", 42, state="closed"),
+                       pull("a/repo", 42, head={"repo": {"full_name": "fork/repo"}})):
+            summary, snapshots, _ = self.run_poll(
+                ["a/repo"], ledger(), pilot_pr=url, runner=runner, latest=lambda *args: latest)
+            self.assertEqual(summary["admitted"], 0)
+            self.assertFalse(snapshots)
+            self.assertEqual(summary["diagnostics"][0]["status"], "blocked")
+        state = ledger()
+        for number in range(1, 11):
+            state.reserve(configuration("a/repo"), pull("a/repo", number), NOW)
+        summary, snapshots, api = self.run_poll(["a/repo"], state, pilot_pr=url, runner=runner)
+        self.assertEqual(summary["status"], "quota-cutoff")
+        api.request.assert_not_called()
+        self.assertFalse(snapshots)
+        runner.assert_not_called()
+
+    def test_invalid_pilot_url_fails_before_any_admission(self):
+        state = ledger()
+        with self.assertRaises(Abstain):
+            self.run_poll(["a/repo"], state, pilot_pr="https://attacker.invalid/a/repo/pull/42")
+        state.save.assert_not_called()
 
     def test_pending_and_previous_enrollments_do_not_authorize_target_scans(self):
         state = ledger()
