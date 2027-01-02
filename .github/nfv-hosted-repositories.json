@@ -1,3 +1,11 @@
 {
-  "repositories": []
+  "repositories": [
+    {
+      "repository": "shuvendu-lahiri/VeriStruct",
+      "repository_id": 1196837847,
+      "status": "approved",
+      "consent_url": "https://github.com/shuvendu-lahiri/VeriStruct/blob/main/.github/nfv-consent.json",
+      "discussion_url": "https://github.com/microsoft/neuro-formal-verification/discussions/163#discussioncomment-21009704"
+    }
+  ]
 }
