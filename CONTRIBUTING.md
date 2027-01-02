@@ -93,7 +93,7 @@ see [SUPPORT.md](SUPPORT.md) for the project's support expectations.
 ## Before publishing a release
 
 Maintainers must obtain naming clearance, authoring-team permission for included
-code or data from other Microsoft teams, and applicable legal/IP, privacy and
+code or data from other Microsoft teams, and applicable privacy and
 announcement approvals before publication. Keep approval records in the approved
 review system, not in this public repository.
 
@@ -108,3 +108,9 @@ CI-validated `dev` snapshot through the
 [manual release workflow](workflow/MAINTAINER.md#publish-a-release).
 Preserve intermediate commits with merge commits, never squash merges.
 Documentation, license notices and passing CI are not release approval.
+
+After each published stable release, create a separate self-review
+pin-advancement PR targeting `dev`, following the
+[maintainer handoff](workflow/MAINTAINER.md#advance-self-review-after-each-stable-release).
+Release publication and merging that PR do not change the live runtime variable;
+activation requires the approved post-merge checks and explicit variable update.

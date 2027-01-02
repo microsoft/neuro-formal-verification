@@ -8,6 +8,9 @@ compares results on the frozen **206 Python programs, docstrings and complete
 postconditions** in [nfv-micro-bench](README.md). It refreshes from persistent
 Actions-owned statistics whenever the nightly benchmark completes, including
 failed runs with archived partial statistics. Publication does not run inference.
+The README card links to the current compact dashboard Discussion. Nightly
+posts show status, metrics and warnings first; supporting details and dashboard
+history are collapsed. Previous threads and archived statistics remain intact.
 
 ## Results and ranking
 
@@ -46,7 +49,12 @@ New runs record a shared request policy of 64,000 output tokens, including
 reasoning, at medium effort through the configured Copilot provider. Requested
 headroom does not establish that different providers honor the same output limit.
 
-An **extended-budget Lean bucket for Opus 5.5 and GPT-5.6** appears below the official default ranking when a
+One **supplementary Lean table** combines extended-budget and roofline runs below
+the official default ranking. Rows identify their budget profile and are ordered
+by F1, coverage and recency; their budgets differ, so these are not budget-matched
+comparisons. Profile selection and downloadable data remain separate.
+
+The **extended-budget Lean profile for Opus 5.5 and GPT-5.6** appears when a
 completed native run matches its separately recorded profile: twelve draft
 repairs, twelve verification repairs, twelve refutation repairs for one witness,
 120 seconds per verifier call, 1,200 seconds per model call and 9,000 seconds per
@@ -57,6 +65,31 @@ and default budget; the download keeps
 it separately under `extended_leaderboard` and records `extended_review_budgets`.
 This is not an import of the historical core-runner experiment or a guarantee of
 equivalent modeling, proof search or cost.
+
+### One-off roofline result
+
+The **Roofline** rows in the supplementary Lean table record the
+[206-entry AW experiment](https://github.com/microsoft/neuro-formal-verification/actions/runs/48293387771)
+and its [complete statistics and evidence](https://github.com/microsoft/neuro-formal-verification/discussions/111#discussioncomment-20266652).
+Its fixed profile uses 20 draft repairs, 30 verification repairs, 30 refutation
+repairs across five witnesses, 600-second verifier calls, 3,600-second model calls
+and 18,000 seconds per entry, without assumption minimization. It requests medium
+reasoning effort and 64,000 output tokens including reasoning; provider acceptance
+does not establish that these requests are fully honored.
+
+| Model / backend | F1 | Accuracy | Precision | Coverage | Infra failures |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| claude-opus-5.5 / Lean | 83.29% | 76.21% | 91.81% | 83.01% | 6 |
+
+All 206 entries settled; the six infrastructure outcomes remain in the full
+denominator. Total cost is unavailable because the usage ledgers are incomplete.
+Native model, domain and witness checks are unchanged. Only completed full runs
+matching this exact profile enter `roofline_leaderboard` in the download. They
+cannot displace default or extended results or the README card. This is an
+experimental operating point, not a demonstrated upper bound or a monetary cap;
+no nightly parameters change.
+
+## Scoring and operations
 
 Ranking uses **F1**, then decisive coverage and recency. For this benchmark,
 **recall = agreement** with inherited labels over all 206 entries and

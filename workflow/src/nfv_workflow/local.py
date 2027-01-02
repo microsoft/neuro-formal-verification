@@ -239,6 +239,7 @@ def start(args):
     from .benchmark import prepare
     from .general import Limits
     from .source_context import function_catalog
+    from .extraction import review_mode
 
     if not args.authorize_inference:
         raise Abstain("Starting a review or benchmark requires explicit --authorize-inference")
@@ -247,6 +248,9 @@ def start(args):
     if not args.benchmark and args.concurrency != 1:
         raise Abstain("--concurrency is supported only for local benchmarks")
     backend = review_backend(args.backend or os.environ.get("NFV_BACKEND", "dafny"))
+    mode = "auto" if args.benchmark else review_mode(args.review_mode)
+    if args.benchmark and args.review_mode is not None:
+        raise Abstain("Benchmarks use supplied properties, not --review-mode")
     if (not args.model or args.model != args.model.strip() or len(args.model) > 200
             or any(ord(c) < 32 for c in args.model)):
         raise Abstain("Specify the authorized model")
@@ -306,7 +310,7 @@ def start(args):
         raise Abstain("Docker bind-mount paths cannot contain commas")
     directory.mkdir(parents=True)
     config = {"schema": 1, "run_id": directory.name, "kind": "benchmark" if args.benchmark else "review",
-              "model": args.model, "backend": backend, "limits": asdict(limits),
+              "model": args.model, "backend": backend, "review_mode": mode, "limits": asdict(limits),
               "runtime": args.runtime, "image": image,
               "concurrency": args.concurrency,
               "timeout_seconds": args.timeout_seconds, "authorized_at": now(),
@@ -473,7 +477,8 @@ def execute(directory, config):
         save(evidence / "bundle.json", load(input_path))
         state(directory, "running", "extracting")
         proposals = asyncio.run(propose(load(evidence / "bundle.json"), config["model"],
-                                        intent_only=True, output=evidence))
+                                        intent_only=True, output=evidence,
+                                        review_mode=config.get("review_mode", "general")))
         extraction = load(evidence / "extraction.json")
         if extraction.get("status") == "skipped":
             return {"status": "skipped", "diagnostic": extraction["diagnostic"]}
@@ -636,6 +641,8 @@ def main(argv=None):
     p.add_argument("--model", required=True)
     p.add_argument("--backend", choices=("dafny", "lean"),
                    help="Verifier backend (NFV_BACKEND or dafny); Lean requires reviewer integration")
+    p.add_argument("--review-mode", choices=("auto", "patch", "general"),
+                   help="Extraction focus (default: NFV_REVIEW_MODE, or auto); not for benchmarks")
     p.add_argument("--authorize-inference", action="store_true")
     p.add_argument("--repo-path", default=".")
     p.add_argument("--repository", default="local/repository", help="Source repository label; no publication")

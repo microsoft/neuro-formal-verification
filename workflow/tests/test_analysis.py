@@ -19,7 +19,7 @@ from nfv_workflow.general import Limits, run, select_properties, validate_verifi
 from nfv_workflow.github import Abstain
 from nfv_workflow.outcomes import EXHAUSTED, INVALID, OUTCOMES, REFUTED, VERIFIED
 from nfv_workflow.outcomes import InferenceFailure, ResourcesExhausted
-from nfv_workflow.publish import dafny_block, render, text
+from nfv_workflow.publish import comment, dafny_block, render, text
 from nfv_workflow.repository_context import context_input, enrich, sanitize_manifest, validate_manifest
 from nfv_workflow.general_gates import BACKEND, SRC, clauses, validate_translation, with_postconditions
 from nfv_workflow.source_context import function_catalog, quoted_context, scoped_context
@@ -236,6 +236,38 @@ class AnalysisTests(unittest.TestCase):
         body = render(report, self.bundle, url)
         self.assertLessEqual(len(body), 60000)
         self.assertNotIn(padding, body)
+        self.assertIn("full Dafny", body)
+
+    def test_pr_summary_keeps_all_outcomes_and_original_property_numbers_visible(self):
+        positive = self.execute([self.translation], Verifier(positive=True))
+        self.claim["property"] = "The result equals the nonnegative input."
+        report = self.execute([self.translation], Verifier())
+        report["properties"] = positive["properties"] + report["properties"] + [
+            {"id": "timeout", "property": "Long property " * 40, "status": EXHAUSTED},
+            {"id": "invalid", "property": "Unsafe </details>\n# heading | column", "status": INVALID},
+        ]
+        report["verified"] = positive["verified"]
+        before = copy.deepcopy(report)
+        body = comment(report, self.bundle, "https://github.com/local/synthetic/actions/runs/123", 4)
+        visible, details = body.split("<details><summary>Full report:", 1)
+        self.assertLess(visible.index("| P2 | refuted |"), visible.index("| P1 | verified |"))
+        self.assertIn(f"| P3 | {EXHAUSTED} |", visible)
+        self.assertIn(f"| P4 | {INVALID} | Unsafe &lt;/details&gt; \\# heading \\| column |", visible)
+        self.assertNotIn("Long property " * 40, visible)
+        self.assertIn(text("Long property " * 40), details)
+        self.assertIn("<summary>Verification details</summary>", details)
+        self.assertEqual(report, before)
+
+    def test_pr_comment_compaction_includes_visible_summary_in_size_budget(self):
+        report = self.execute([self.translation], Verifier())
+        url = "https://github.com/local/synthetic/actions/runs/123"
+        padding = "x" * (60000 - len(render(report, self.bundle, url)) - 3)
+        self.translation["model"] += "//" + padding + "\n"
+        report = self.execute([self.translation], Verifier())
+        body = comment(report, self.bundle, url, 1)
+        self.assertLessEqual(len(body), 60000)
+        self.assertNotIn(padding, body)
+        self.assertIn("| P1 | refuted |", body)
         self.assertIn("full Dafny", body)
 
     def test_link_heavy_model_compacts_without_changing_accepted_evidence(self):

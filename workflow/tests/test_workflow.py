@@ -631,6 +631,30 @@ class PublicationTests(ScratchTest):
             render(report, data, self.url)
 
 class CollectionTests(unittest.TestCase):
+    def test_pre_patch_source_uses_immutable_base_tree_and_keeps_renamed_path(self):
+        api = self.api()
+        original = api.request
+        base_sha = event()["pull_request"]["base"]["sha"]
+        def request(path):
+            result = original(path)
+            if "/compare/" in path:
+                result["files"][0].update(status="renamed", previous_filename="src/old.cpp")
+            if path == f"repos/owner/project/git/trees/{base_sha}?recursive=1":
+                result["tree"] = [{"path": "src/old.cpp", "type": "blob",
+                                   "mode": "100644", "sha": "f" * 40}]
+            return result
+        original_blob = api.blob
+        api.request = request
+        api.blob = lambda repo, oid: ("int f(int x) { return x - 1; }\n" if oid == "f" * 40
+                                     else original_blob(repo, oid))
+        result = collect(event(), api)
+        before = result["base_sources"]["src/f.cpp"]
+        self.assertEqual(before["path"], "src/old.cpp")
+        self.assertEqual(before["blob_sha"], "f" * 40)
+        self.assertEqual(before["changed_lines"], [1])
+        self.assertIn("x - 1", before["text"])
+        self.assertNotIn("x - 1", result["sources"]["src/f.cpp"]["text"])
+
     def test_comment_only_skip_evidence_uses_immutable_base_and_head_blobs(self):
         api = self.api()
         original = api.request
@@ -1103,6 +1127,26 @@ class AdmissionTests(ScratchTest):
         self.assertIn("<!-- nfv-pr-attempt:owner/project:7:42 -->", self.writes[0]["body"])
         self.assertIn("a" * 40, self.writes[0]["body"])
 
+    def test_start_notice_is_two_compact_lines_with_snapshot_and_retry_links(self):
+        self.assertTrue(admission.admit(self.event, self.api, "42"))
+        body = self.writes[0]["body"]
+        marker_line, snapshot, policy = body.split("\n\n", 1)[0].splitlines()
+        self.assertEqual(marker_line, "<!-- nfv-pr-attempt:owner/project:7:42 -->")
+        self.assertIn("[head `aaaaaaa`](https://github.com/owner/project/commit/" + "a" * 40 + ")", snapshot)
+        self.assertIn("[base `bbbbbbb`](https://github.com/owner/project/commit/" + "b" * 40 + ")", snapshot)
+        self.assertIn("[Run and diagnostics](https://github.com/owner/project/actions/runs/42)", snapshot)
+        self.assertIn("Keep this deduplication record", policy)
+        self.assertIn("one automatic review attempt, including failures", policy)
+        self.assertIn("<details><summary>Review behavior and retries</summary>", body)
+        self.assertIn("updated, closed or merged", body)
+        self.assertIn("including when there are no NFV refutations", body)
+        self.assertIn("Operational failures remain visible in the linked run", body)
+        self.assertIn("Later pushes or draft-to-ready transitions do not start another review", body)
+        self.assertIn("rerun the original workflow to retry a failed attempt", body)
+        self.assertTrue(body.endswith("</details>"))
+        visible = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", snapshot) + " " + policy
+        self.assertLessEqual(len(visible), 240)
+
     def test_explicit_rerun_reuses_reservation_without_another_start_comment(self):
         self.assertTrue(admission.admit(self.event, self.api, "42"))
         self.assertTrue(admission.admit(self.event, self.api, "42", 2))
@@ -1235,6 +1279,14 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("--max-attempts 5", source)
         self.assertIn("include-hidden-files: true", source)
         self.assertIn("Poll moderator-approved repositories", source)
+
+    def test_terminal_failure_channels_are_registered_without_allowing_duplicate_comments(self):
+        value = self.lock().split("GH_AW_VALIDATION_JSON: |", 1)[1].lstrip()
+        tools, _ = json.JSONDecoder().raw_decode(value)
+        self.assertEqual(tools["add_comment"]["defaultMax"], 1)
+        self.assertTrue(tools["add_comment"]["fields"]["body"]["required"])
+        self.assertTrue(tools["report_incomplete"]["fields"]["reason"]["required"])
+        self.assertEqual(tools["report_incomplete"]["fields"]["details"]["type"], "string")
 
     def test_budget_capture_supports_legacy_runtime_api(self):
         from dataclasses import asdict
@@ -1704,6 +1756,25 @@ class TemplateTests(unittest.TestCase):
                     self.assertRegex(outputs, r"(?m)^      issues: write(?: #.*)?$")
                     self.assertRegex(outputs, r"(?m)^      pull-requests: write(?: #.*)?$")
 
+    def test_closed_pr_recovery_requires_successful_detection_and_a_skipped_submission(self):
+        source, lock = self.source(), self.lock()
+        authored = source.split("\n  nfv_publish_closed:\n", 1)[1].split("\nnetwork:", 1)[0]
+        compiled = re.search(r"(?ms)^  nfv_publish_closed:\n(.*?)(?=^  \S|\Z)", lock)[1]
+        self.assertIn("needs: [agent, detection, safe_outputs]", authored)
+        for condition in ("needs.agent.result == 'success'", "needs.detection.result == 'success'",
+                          "needs.safe_outputs.result == 'success'",
+                          "needs.safe_outputs.outputs.process_safe_outputs_items_skipped == '1'"):
+            self.assertIn(condition, authored)
+            self.assertIn(condition, compiled)
+        self.assertIn("needs.detection.outputs.detection_success == 'true'", compiled)
+        self.assertIn("github-token: ${{ secrets.GITHUB_TOKEN }}", compiled)
+        self.assertIn("retries: 0", compiled)
+        for artifact in ("agent-output-fallback", "safe-outputs-items", "nfv-evidence"):
+            self.assertIn(f"name: {artifact}", compiled)
+        for forbidden in ("actions/checkout", "COPILOT_GITHUB_TOKEN", "GH_AW_GITHUB_TOKEN",
+                          "id-token:", "contents: write", "continue-on-error"):
+            self.assertNotIn(forbidden, compiled)
+
     def test_reusable_workers_fit_the_callers_permission_ceiling(self):
         callers = {
             "nfv-source-context": (self.source(), "repository_context"),
@@ -1792,6 +1863,13 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("Conjunctions and multiple ensures are permitted", " ".join(prompt.split()))
         self.assertIn("negates their complete conjunction", " ".join(prompt.split()))
 
+    def test_patch_review_mode_reaches_foreground_extraction(self):
+        source, lock = self.source(), self.lock()
+        for value in (source, lock.replace('\\"', '"')):
+            self.assertIn("NFV_REVIEW_MODE", value)
+            self.assertIn("vars.NFV_REVIEW_MODE", value)
+            self.assertIn('echo "NFV_REVIEW_MODE=$NFV_REVIEW_MODE"', value)
+
     def test_verifier_uses_hash_pinned_archive_and_explicit_bundled_z3(self):
         source = self.source()
         self.assertIn("a46a9ff7cdd720f7955854c78e95df13f4cfe6b80691b05f8654fe19e8267179", source)
@@ -1845,6 +1923,110 @@ class TemplateTests(unittest.TestCase):
         marker = "Initialize empty workspace repository (no PR code is checked out)"
         self.assertLess(source.index(marker), source.index("Capture immutable PR changes as data"))
         self.assertLess(lock.index(marker), lock.index("Configure Git credentials"))
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is required for trusted publication tests")
+class ClosedPRPublicationTests(ScratchTest):
+    def setUp(self):
+        super().setUp()
+        self.ident = {"repository": "owner/project", "number": 7,
+                      "base_sha": "a" * 40, "head_sha": "b" * 40, "source_sha": "b" * 40}
+        self.body = marker(self.ident) + "\n\n# NFV: saved snapshot report\n\nInput: \u03bb \u2014 result \u2713\n"
+        self.message = {"type": "add_comment", "output_id": "output-1", "body": self.body}
+        self.execution = {"type": "add_comment", "output_id": "output-1", "messageIndex": 0,
+                          "status": "skipped", "staged": False}
+        self.status = {"analysis_completed": True, "publication": "submitted", "identity": self.ident}
+        self.report = {"completed": True, "identity": self.ident}
+        self.context = {"repo": {"owner": "owner", "repo": "project"}, "payload": {"pull_request": {
+            "number": 7, "head": {"sha": "b" * 40, "repo": {"full_name": "owner/project"}},
+            "base": {"sha": "a" * 40, "repo": {"full_name": "owner/project"}}}}}
+        for directory in ("agent", "safe", "evidence"):
+            (self.directory / directory).mkdir()
+        block = TemplateTests().source().split("\n  nfv_publish_closed:\n", 1)[1].split("\nnetwork:", 1)[0]
+        self.script = "\n".join(line[12:] for line in block.split("          script: |\n", 1)[1].splitlines())
+
+    def execute(self, *, live=None, comments=None, fail_write=False, messages=None):
+        for name, value in (("agent/safeoutputs.jsonl", [self.message] if messages is None else messages),
+                            ("safe/safe-output-executions.jsonl", [self.execution])):
+            (self.directory / name).write_text(
+                "\n".join(json.dumps(item) for item in value) + "\n", encoding="utf-8")
+        for name, value in (("review-status.json", self.status), ("report.json", self.report)):
+            cli.save(self.directory / "evidence" / name, value)
+        (self.directory / "evidence/comment.md").write_text(self.body, encoding="utf-8", newline="\n")
+        harness = r"""
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const posted = [], logs = [];
+const github = {
+  rest: {
+    pulls: {get: async () => ({data: input.live})},
+    issues: {
+      listComments: () => {},
+      createComment: async args => {
+        posted.push(args);
+        if (input.fail_write) throw new Error('Unconfirmed comment write');
+      }
+    }
+  },
+  paginate: async () => input.comments
+};
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+(async () => {
+  let error;
+  try {
+    await new AsyncFunction('github', 'context', 'core', 'require', input.script)(
+      github, input.context, {info: message => logs.push(message)}, require);
+  } catch (failure) { error = failure.message; }
+  process.stdout.write(JSON.stringify({posted, logs, error}));
+})();
+"""
+        result = subprocess.run(
+            ["node", "-e", harness], capture_output=True, encoding="utf-8", timeout=30,
+            input=json.dumps({"script": self.script, "context": self.context, "fail_write": fail_write,
+                              "live": live or {"state": "closed", "merged": True, "head": {"sha": "f" * 40}},
+                              "comments": comments or []}),
+            env={**os.environ, "NFV_PUBLICATION_ROOT": str(self.directory.resolve())})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_posts_the_saved_report_after_merge_or_closure_without_using_live_head(self):
+        for merged in (False, True):
+            with self.subTest(merged=merged):
+                result = self.execute(live={"state": "closed", "merged": merged, "head": {"sha": "f" * 40}})
+                self.assertNotIn("error", result)
+                self.assertEqual(result["posted"], [{"owner": "owner", "repo": "project",
+                                                      "issue_number": 7, "body": self.body}])
+
+    def test_rejects_unconfirmed_staged_mismatched_or_incomplete_evidence(self):
+        for field, update in (
+                ("execution", {"status": "success"}), ("execution", {"staged": True}),
+                ("execution", {"output_id": "another-output"}), ("execution", {"messageIndex": 1}),
+                ("status", {"analysis_completed": False}), ("status", {"publication": "unconfirmed"}),
+                ("report", {"completed": False}), ("report", {"identity": {**self.ident, "head_sha": "c" * 40}}),
+                ("message", {"body": "Altered report"}), ("message", {"item_number": 8}),
+                ("message", {"type": "noop"})):
+            with self.subTest(field=field, update=update):
+                original = copy.deepcopy(getattr(self, field))
+                getattr(self, field).update(update)
+                result = self.execute()
+                self.assertIn("error", result)
+                self.assertEqual(result["posted"], [])
+                setattr(self, field, original)
+        self.assertEqual(self.execute(messages=[self.message, self.message])["posted"], [])
+        self.assertEqual(self.execute(live={"state": "open"})["posted"], [])
+        self.context["payload"]["pull_request"]["head"]["repo"]["full_name"] = "fork/project"
+        self.assertEqual(self.execute()["posted"], [])
+
+    def test_reruns_deduplicate_only_trusted_snapshot_comments_and_never_retry_a_write(self):
+        prior = {"body": self.body + "\nWorkflow footer",
+                 "user": {"type": "Bot", "login": "github-actions[bot]"}}
+        result = self.execute(comments=[prior])
+        self.assertNotIn("error", result)
+        self.assertEqual(result["posted"], [])
+        prior["user"] = {"type": "User", "login": "someone"}
+        self.assertEqual(len(self.execute(comments=[prior])["posted"]), 1)
+        result = self.execute(fail_write=True)
+        self.assertEqual(result["error"], "Unconfirmed comment write")
+        self.assertEqual(len(result["posted"]), 1)
 
 
 class WorkspaceBootstrapTests(ScratchTest):
@@ -1974,6 +2156,26 @@ class ExtractionInputTests(ScratchTest):
 
 
 class AuditTests(ScratchTest):
+    def test_extraction_coverage_requires_matching_completed_snapshot_and_proposals(self):
+        data = bundle()
+        proposals, captured = self.directory / "p.json", self.directory / "b.json"
+        proposals.write_text("[]")
+        captured.write_text(json.dumps(data))
+        out = self.directory / "out"
+        out.mkdir()
+        good = {"completed": True, "identity": data["identity"], "proposals": []}
+        for invalid in ([good], {**good, "completed": False},
+                        {**good, "identity": {**data["identity"], "head_sha": "f" * 40}},
+                        {**good, "proposals": [{}]}):
+            with self.subTest(invalid=invalid):
+                cli.save(out / "extraction.json", invalid)
+                with patch.dict(os.environ, {"NFV_BUNDLE": str(captured), "NFV_OUT": str(out)}), \
+                        patch("nfv_workflow.cli.run_general") as analyze:
+                    with self.assertRaisesRegex(Abstain, "Extraction evidence does not match"):
+                        audit(proposals, (6, 2, 60))
+                    analyze.assert_not_called()
+                self.assertFalse((out / "comment.md").exists())
+
     def test_infrastructure_errors_preserve_evidence_without_rendering_a_review(self):
         from unittest.mock import AsyncMock
         proposals, captured, out = (self.directory / name for name in ("p.json", "b.json", "out"))
@@ -2043,6 +2245,22 @@ class AuditTests(ScratchTest):
         self.assertIn("Quoted claim: never negative", body)
         self.assertIn("```dafny\nensures result >= 0\n```", body)
         self.assertIn("p1: Abstain: no witness", body)
+
+    def test_pr_comment_is_collapsed_under_its_headline(self):
+        data = bundle()
+        report = {"identity": data["identity"], "findings": [], "errors": [],
+                  "abstentions": [{"id": "p1", "reason": "</details></summary> escape"}],
+                  "properties": [{"property": "Keep </details> input\non one line",
+                                  "status": "abstained", "quote": "claim"}]}
+        body = comment(report, data, "https://github.com/owner/project/actions/runs/1", 1)
+        visible = body.split("<details><summary>Full report:", 1)[0]
+        self.assertTrue(visible.startswith(marker(data["identity"])))
+        self.assertIn("# NFV: no refutations in PR #7", visible)
+        self.assertIn("| Property | Outcome | Description |\n| --- | --- | --- |", visible)
+        self.assertIn("| P1 | abstained | Keep &lt;/details&gt; input on one line |", visible)
+        self.assertIn("translated models under their stated assumptions", visible)
+        self.assertTrue(body.endswith("</details>\n\n<!-- gh-aw-workflow-id: nfv-pr-review -->"))
+        self.assertEqual(body.count("</details>"), 2)
 
     def test_awf_provider_targets_the_api_proxy(self):
         with patch.dict(os.environ, {}, clear=True):

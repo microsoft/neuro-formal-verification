@@ -279,7 +279,7 @@ def general_section(index, finding, bundle, repo, commit, presentation=None, com
              if followup and followup["simplification"]["status"] == "checked" else claim["property"])
     lines = [
         f"\n### {index}. Potential issue",
-        f"**{'Inferred property' if claim.get('origin') == 'source' else 'Intended property'}:** {text(shown)}",
+        f"**{'Inferred property' if claim.get('origin') in ('source', 'base') else 'Intended property'}:** {text(shown)}",
         "> " + text(" ".join(str(claim["quote"]).split())),
         f"**Input on which it fails:** {inputs}",
         f"**Sketch of the failure:** {text(explanation)}",
@@ -323,15 +323,19 @@ def general_section(index, finding, bundle, repo, commit, presentation=None, com
     return lines + details
 
 
-def checked_findings(report, bundle, evidence_url):
-    ident = report["identity"]
-    if ident != bundle["identity"]:
-        raise Abstain("Report and source identity mismatch")
+def check_evidence_url(evidence_url):
     if not (re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+(?:/artifacts/\d+)?",
                          evidence_url)
             or re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/(?:tree|blob)/[0-9a-f]{40}(?:/[\w./-]+)?",
                             evidence_url)):
         raise Abstain("Evidence URL must point to a GitHub Actions run/artifact or an immutable commit path")
+
+
+def checked_findings(report, bundle, evidence_url):
+    ident = report["identity"]
+    if ident != bundle["identity"]:
+        raise Abstain("Report and source identity mismatch")
+    check_evidence_url(evidence_url)
     findings = report["findings"]
     if not findings or report.get("errors"):
         return None
@@ -431,9 +435,82 @@ def finding_lines(index, finding, bundle, repo, commit, presentation=None):
     return out
 
 
-def render(report, bundle, evidence_url, presentation=None, followups=None):
+def collapsed(body, report, extraction=None):
+    """Keep property summaries visible above the collapsed supporting report."""
+    parts = body.split("\n\n")
+    head = next(i for i, part in enumerate(parts) if part.startswith("# NFV: "))
+    if not (parts[0].startswith("<!-- nfv-") and parts[-1].startswith("<!-- gh-aw-workflow-id:")):
+        raise Abstain("Unexpected PR comment layout")
+    properties = report.get("properties", [])
+    if not properties:
+        properties = [{**item["candidate"], "status": "refuted"}
+                      for item in report.get("findings", [])]
+    summaries = []
+    if properties:
+        summaries = ["| Property | Outcome | Description |",
+                     "| --- | --- | --- |"]
+    for index, item in sorted(enumerate(properties, 1),
+                              key=lambda pair: pair[1]["status"] != "refuted"):
+        description = " ".join(item["property"].split())
+        if len(description) > 240:
+            description = description[:237] + "..."
+        summaries.append(f"| P{index} | {text(item['status'])} | {text(description)} |")
+    return "\n\n".join([
+        parts[0], parts[head], *(["\n".join(summaries)] if summaries else []),
+        *([f"**Extraction coverage incomplete:** {len(extraction['coverage_gaps'])} selected "
+           "function(s) could not be inspected; see the coverage gaps in the full report."]
+          if extraction is not None and extraction.get("coverage_gaps") else []),
+        "Results apply to translated models under their stated assumptions, "
+        "not source-code correctness or confirmed source bugs.",
+        "<details><summary>Full report: counterexamples, assumptions, source, and proof details</summary>",
+        *parts[1:head], *parts[head + 1:-1], "</details>", parts[-1],
+    ])
+
+
+def extraction_coverage(extraction):
+    gaps = extraction.get("coverage_gaps", []) if extraction is not None else []
+    if not isinstance(gaps, list) or len(gaps) > 10:
+        raise Abstain("Invalid extraction coverage gaps")
+    if not gaps:
+        return []
+    lines = ["## Extraction coverage gaps",
+             "These selected functions could not be inspected for properties. "
+             "They have no formal verdict; remaining selected functions were still attempted."]
+    for gap in gaps:
+        lines.append(f"- {text(gap['path'])}: {text(gap['function'])}: "
+                     f"**{text(gap['reason'])}**. {text(gap['diagnostic'][:300])}")
+    return lines
+
+
+def failure_comment(status, evidence_url):
+    """A diagnostic notification, never an accepted or incremental findings report."""
+    check_evidence_url(evidence_url)
+    lines = ["# NFV: review incomplete",
+             "**An NFV infrastructure failure prevented completion of this review.**",
+             f"Stage: **{text(status['stage'])}**. "
+             f"Error: **{text(status['error_type'])}**.",
+             text(status["diagnostic"][:300])]
+    identity = status.get("identity")
+    if identity is not None:
+        lines.extend(preamble(identity, evidence_url))
+    else:
+        lines.append(f"[Run and retained diagnostics]({evidence_url}). "
+                     "A source snapshot could not be established.")
+    lines.extend(["This is not a successful review or a source-correctness verdict. "
+                  "Any partial extraction, model and proof evidence remains in the run artifacts; "
+                  "it is not published as accepted findings.",
+                  "<!-- gh-aw-workflow-id: nfv-pr-review -->"])
+    body = "\n\n".join(lines)
+    if not comment_fits(body):
+        raise Abstain("Failure notification exceeds bounded size or link count")
+    return body
+
+
+def render(report, bundle, evidence_url, presentation=None, followups=None, *, pr_comment=False,
+           extraction=None):
     if report.get("schema") == 3 and report.get("mode") == "general-model-analysis":
-        return analysis_comment(report, bundle, evidence_url, presentation, followups)
+        return analysis_comment(report, bundle, evidence_url, presentation, followups,
+                                pr_comment=pr_comment, extraction=extraction)
     if followups is not None:
         raise Abstain("Follow-ups require whole-property general analysis evidence")
     mappings = {}
@@ -453,14 +530,17 @@ def render(report, bundle, evidence_url, presentation=None, followups=None):
                                     mappings.get(finding["candidate"]["id"])))
     header.append("<!-- gh-aw-workflow-id: nfv-pr-review -->")
     body = "\n\n".join(header)
+    if pr_comment:
+        body = collapsed(body, report)
     if not comment_fits(body):
         raise Abstain("Publication exceeds bounded size or link count")
     return body
 
 
-def comment(report, bundle, evidence_url, proposed, presentation=None, followups=None):
+def comment(report, bundle, evidence_url, proposed, presentation=None, followups=None, *, extraction=None):
     """The PR comment: the findings report, or a short summary when nothing was refuted."""
-    body = render(report, bundle, evidence_url, presentation=presentation, followups=followups)
+    body = render(report, bundle, evidence_url, presentation=presentation, followups=followups,
+                  pr_comment=True, extraction=extraction)
     if body is not None:
         return body
     ident = report["identity"]
@@ -486,20 +566,22 @@ def comment(report, bundle, evidence_url, proposed, presentation=None, followups
         lines.extend(f"- error: {text(str(x)[:300])}" for x in errors[:5])
         lines.append("</details>")
     lines.append("<!-- gh-aw-workflow-id: nfv-pr-review -->")
-    body = "\n\n".join(lines)
+    body = collapsed("\n\n".join(lines), report)
     if not comment_fits(body):
         raise Abstain("Publication exceeds bounded size or link count")
     return body
 
 
-def local_comment(report, bundle, presentation=None, followups=None):
+def local_comment(report, bundle, presentation=None, followups=None, *, extraction=None):
     """Render the same whole-property report locally, without permitting publication."""
     if report.get("schema") != 3 or report.get("mode") != "general-model-analysis":
         raise Abstain("Local reports require whole-property general analysis evidence")
-    return analysis_comment(report, bundle, None, presentation, followups, local=True)
+    return analysis_comment(report, bundle, None, presentation, followups, local=True,
+                            extraction=extraction)
 
 
-def analysis_comment(report, bundle, evidence_url, presentation=None, followups=None, *, local=False):
+def analysis_comment(report, bundle, evidence_url, presentation=None, followups=None, *, local=False,
+                     pr_comment=False, extraction=None):
     from .general import validate_verification
     from .outcomes import OUTCOMES, REFUTED, VERIFIED
 
@@ -563,6 +645,7 @@ def analysis_comment(report, bundle, evidence_url, presentation=None, followups=
         "**These are results for translated models under their stated assumptions, "
         "not proofs of source-code correctness or confirmed source bugs.**",
         " · ".join(f"{status}: {counts[status]}" for status in OUTCOMES),
+        *extraction_coverage(extraction),
     ]
     if backend == "lean":
         lines.append("**Backend: Lean 4.** Complete-property kernel proofs include separate input-domain "
@@ -575,18 +658,22 @@ def analysis_comment(report, bundle, evidence_url, presentation=None, followups=
     for index, item in sorted(enumerate(properties, 1),
                               key=lambda pair: pair[1]["status"] != REFUTED):
         status = item["status"]
-        label = "Inferred property" if item.get("origin") == "source" else "Intended property"
+        label = "Inferred property" if item.get("origin") in ("source", "base") else "Intended property"
         extra = enrichments.get(item["id"])
         shown = (extra["simplification"]["property"]
                  if extra and extra["simplification"]["status"] == "checked" else item["property"])
         lines.extend([f"### P{index}", f"**{label}:** {text(shown)}",
                       f"**Outcome: {status}**"])
+        if item.get("purpose") in ("bug_fix", "preservation"):
+            lines.append("**Patch obligation:** " + (
+                "Bug fix." if item["purpose"] == "bug_fix" else
+                "Preservation of functionality inferred from pre-patch code."))
         if status == REFUTED:
             evidence = findings.get(item.get("duplicate_of", item["id"]))
             if evidence is None:
                 raise Abstain("Refuted property lacks accepted evidence")
             if any(item.get(key) != evidence["candidate"].get(key)
-                   for key in ("path", "lines", "property", "quote", "origin")):
+                   for key in ("path", "lines", "property", "quote", "origin", "purpose")):
                 raise Abstain("Displayed refuted property differs from its checked evidence")
             mapping = mappings.get(evidence["candidate"]["id"])
             compact_sections.append((status, len(lines), "\n\n".join(
@@ -600,13 +687,15 @@ def analysis_comment(report, bundle, evidence_url, presentation=None, followups=
             if evidence is None:
                 raise Abstain("Verified property lacks accepted evidence")
             if any(item.get(key) != evidence["candidate"].get(key)
-                   for key in ("path", "lines", "property", "quote", "origin")):
+                   for key in ("path", "lines", "property", "quote", "origin", "purpose")):
                 raise Abstain("Displayed verified property differs from its checked evidence")
             translation = evidence["translation"]
             backend_name, _, model_hash, model_language = model_evidence(evidence)
             conditions = [condition["description"] for condition in translation["assumptions"]]
             lines.append("The property was verified for the translated model.")
-            label = "Captured source (inferred property)" if evidence["candidate"].get("origin") == "source" else "Quoted intention"
+            origin = evidence["candidate"].get("origin")
+            label = ("Pre-patch source (inferred preservation property)" if origin == "base" else
+                     "Captured source (inferred property)" if origin == "source" else "Quoted intention")
             assumptions = "**Assumptions:** " + text("; ".join(conditions) or "No additional input restrictions.")
             evidence_line = (f"Evidence: {code_span(evidence['evidence'])}; "
                              f"SHA-256 {code_span(model_hash)}.")
@@ -646,6 +735,8 @@ def analysis_comment(report, bundle, evidence_url, presentation=None, followups=
     if not local:
         lines.append("<!-- gh-aw-workflow-id: nfv-pr-review -->")
     body = "\n\n".join(lines)
+    if pr_comment:
+        body = collapsed(body, report, extraction)
     for _, index, compact in sorted(
             compact_sections,
             key=lambda item: (item[0] == REFUTED, -(len(lines[item[1]]) - len(item[2])))):
@@ -655,6 +746,8 @@ def analysis_comment(report, bundle, evidence_url, presentation=None, followups=
                 or len(COMMENT_URL.findall(compact)) < len(COMMENT_URL.findall(lines[index]))):
             lines[index] = compact
             body = "\n\n".join(lines)
+            if pr_comment:
+                body = collapsed(body, report, extraction)
     if not comment_fits(body):
         raise Abstain("Publication exceeds bounded size or link count")
     return body

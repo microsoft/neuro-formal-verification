@@ -4,6 +4,7 @@
 import asyncio
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,9 @@ class SandboxTests(unittest.TestCase):
         self.directory.mkdir(parents=True)
         self.output = self.directory / "evidence"
         self.bundle_path = self.directory / "bundle.json"
-        self.bundle = {"identity": {"head_sha": "a" * 40}}
+        self.bundle = {"identity": {"repository": "owner/project", "number": 3,
+                                    "head_sha": "a" * 40, "source_sha": "a" * 40,
+                                    "base_sha": "b" * 40}}
         save(self.bundle_path, self.bundle)
         self.environment = {
             "HOME": str(Path.home()), "USERPROFILE": str(Path.home()),
@@ -38,9 +41,11 @@ class SandboxTests(unittest.TestCase):
             "COPILOT_SDK_URI": "http://127.0.0.1:3002", "COPILOT_CONNECTION_TOKEN": "per-run-test-token",
             "NFV_BUNDLE": str(self.bundle_path), "NFV_OUT": str(self.output),
             "NFV_MODEL": "test-model",
+            "GITHUB_REPOSITORY": "owner/project", "GITHUB_RUN_ID": "42",
         }
         self.body = "A deterministic report.\n\nData: $(do-not-execute) & <text> \u03bb.\n"
         self.calls = []
+        self.notifications = []
 
     def tearDown(self):
         shutil.rmtree(self.directory)
@@ -62,9 +67,17 @@ class SandboxTests(unittest.TestCase):
                 "outcomes": {outcome: 0 for outcome in OUTCOMES}}
 
     def submit(self, command, **kwargs):
+        if command == ["safeoutputs", "report_incomplete", "."]:
+            self.calls.append("signal")
+            self.assertIn("reason", json.loads(kwargs["input"]))
+            return SimpleNamespace(returncode=0, stdout="queued", stderr="")
         self.calls.append("submit")
         self.assertEqual(command, ["safeoutputs", "add_comment", "."])
-        self.assertEqual(json.loads(kwargs["input"]), {"body": self.body})
+        payload = json.loads(kwargs["input"])
+        if payload["body"].startswith("# NFV: review incomplete"):
+            self.notifications.append(payload["body"])
+        else:
+            self.assertEqual(payload, {"body": self.body})
         self.assertNotIn("shell", kwargs)
         self.assertEqual(kwargs["timeout"], 60)
         return SimpleNamespace(returncode=0, stdout="queued", stderr="")
@@ -130,7 +143,7 @@ class SandboxTests(unittest.TestCase):
         async def failure(*args, **kwargs):
             raise InferenceFailure("Do not export this private diagnostic")
         self.environment.update(self.summary_environment())
-        self.assertEqual(self.execute(extract=failure, main=True), 1)
+        self.assertEqual(self.execute(extract=failure, main=True), 0)
         summary = json.loads((self.output / "summary.json").read_text())
         self.assertFalse(summary["analysis_completed"])
         self.assertTrue(summary["completed"])
@@ -159,11 +172,11 @@ class SandboxTests(unittest.TestCase):
             self.submit(command, **kwargs)
             return SimpleNamespace(returncode=1, stdout="", stderr="MCP tool failed")
         for stage, options, analysis_completed, publication in (
-                ("extraction", {"extract": provider_failure}, False, "not_attempted"),
-                ("audit", {"audit": incomplete_audit}, False, "not_attempted"),
+                ("extraction", {"extract": provider_failure}, False, "submitted"),
+                ("audit", {"audit": incomplete_audit}, False, "submitted"),
                 ("publication", {"submit": failed_submission}, True, "unconfirmed")):
             with self.subTest(stage=stage):
-                self.assertEqual(self.execute(**options, main=True), 1)
+                self.assertEqual(self.execute(**options, main=True), 0 if stage != "publication" else 1)
                 status = json.loads((self.output / "review-status.json").read_text())
                 self.assertEqual(status["status"], "infrastructure_failure")
                 self.assertTrue(status["completed"])
@@ -175,7 +188,8 @@ class SandboxTests(unittest.TestCase):
                 self.assertEqual(self.stdout.getvalue(), "")
                 self.assertIn('"status": "infrastructure_failure"', self.stderr.getvalue())
                 if stage != "publication":
-                    self.assertNotIn("submit", self.calls)
+                    self.assertEqual(len(self.notifications), 1)
+                    self.assertIn(f"Stage: **{stage}**", self.notifications[0])
                 if stage == "extraction":
                     self.assertFalse((self.output / "report.json").exists())
                     self.assertNotIn("outcomes", status)
@@ -184,17 +198,19 @@ class SandboxTests(unittest.TestCase):
                     self.assertEqual(report["completed"], analysis_completed)
                 shutil.rmtree(self.output)
                 self.calls.clear()
+                self.notifications.clear()
 
     def test_setup_failure_records_no_verdict_or_fabricated_snapshot(self):
         self.environment["COPILOT_SDK_URI"] = ""
-        self.assertEqual(self.execute(main=True), 1)
+        self.assertEqual(self.execute(main=True), 0)
         status = json.loads((self.output / "review-status.json").read_text())
         self.assertEqual(status["status"], "infrastructure_failure")
         self.assertEqual(status["stage"], "setup")
         self.assertNotIn("identity", status)
         self.assertNotIn("outcomes", status)
         self.assertFalse((self.output / "report.json").exists())
-        self.assertFalse(self.calls)
+        self.assertEqual(self.calls, ["submit"])
+        self.assertIn("source snapshot could not be established", self.notifications[0])
 
     def test_superseded_attempt_submits_only_noop_without_a_fabricated_audit(self):
         self.bundle_path.unlink()
@@ -239,7 +255,7 @@ class SandboxTests(unittest.TestCase):
                 self.assertEqual(status["status"], "infrastructure_failure")
                 self.assertFalse(status["analysis_completed"])
                 self.assertFalse((self.output / "report.json").exists())
-                self.assertEqual(self.calls, [] if invalid else ["noop"])
+                self.assertEqual(self.calls, ["noop", "noop"])
                 shutil.rmtree(self.output)
                 self.calls.clear()
 
@@ -297,8 +313,10 @@ class SandboxTests(unittest.TestCase):
                 with patch.dict(self.environment, {key: value}):
                     with self.assertRaises(Abstain):
                         self.execute()
-                self.assertFalse(self.output.exists())
+                self.assertFalse((self.output / "publication.json").exists())
                 self.assertFalse(self.calls)
+                if self.output.exists():
+                    shutil.rmtree(self.output)
 
     def test_incomplete_or_failed_extraction_never_starts_audit_or_publication(self):
         async def incomplete(*args, output, **kwargs):
@@ -357,6 +375,139 @@ class SandboxTests(unittest.TestCase):
         self.assertIn("NFV sandbox audit failed: incomplete", stderr.getvalue())
         self.assertIn("NFV sandbox audit failed: Provider HTTP 403", stderr.getvalue())
         self.assertIn("NFV sandbox audit failed: SDK transport unavailable", stderr.getvalue())
+
+    def test_unexpected_failure_matrix_has_a_terminal_notification_not_a_driver_crash(self):
+        failures = (
+            ("setup", "awf_provider", ValueError("provider setup failed")),
+            ("inputs", "load", json.JSONDecodeError("invalid input", "{", 1)),
+            ("extraction", "propose", AssertionError("extraction defect")),
+            ("extraction", "propose", InferenceFailure("provider failed")),
+            ("extraction", "propose", TimeoutError("selection timed out")),
+            ("audit", "audit", IndexError("analysis defect")),
+            ("audit", "audit", ValueError("presentation rejected")),
+            ("audit", "audit", OSError("report evidence unavailable")),
+        )
+        for stage, target, error in failures:
+            async def extraction_error(*args, **kwargs):
+                raise error
+            def audit_error(*args, **kwargs):
+                raise error
+            options = ({"extract": extraction_error} if target == "propose" else
+                       {"audit": audit_error} if target == "audit" else {})
+            with self.subTest(stage=stage, error=type(error).__name__):
+                with patch.object(sandbox, target, side_effect=error):
+                    self.assertEqual(self.execute(**options, main=True), 0)
+                status = json.loads((self.output / "review-status.json").read_text())
+                self.assertEqual((status["status"], status["publication"]),
+                                 ("infrastructure_failure", "submitted"))
+                self.assertEqual(status["stage"], stage)
+                self.assertFalse(status["analysis_completed"])
+                self.assertEqual(status["error_type"], type(error).__name__)
+                self.assertIn(type(error).__name__, status["traceback"])
+                self.assertEqual(len(self.notifications), 1)
+                self.assertIn("not a successful review", self.notifications[0])
+                self.assertNotIn("nfv-merged-pr:", self.notifications[0])
+                shutil.rmtree(self.output)
+                self.calls.clear()
+                self.notifications.clear()
+
+    def test_uncertain_publication_uses_a_different_terminal_signal_without_retrying_comment(self):
+        writes = []
+        def uncertain(command, **kwargs):
+            writes.append(command[1])
+            if command[1] == "add_comment":
+                raise TimeoutError("write receipt unknown")
+            return SimpleNamespace(returncode=0, stdout="queued", stderr="")
+        self.assertEqual(self.execute(submit=uncertain, main=True), 0)
+        self.assertEqual(writes, ["add_comment", "report_incomplete"])
+        status = json.loads((self.output / "review-status.json").read_text())
+        self.assertEqual(status["publication"], "unconfirmed")
+        self.assertEqual(status["terminal_signal"], "report_incomplete")
+        self.assertTrue(status["analysis_completed"])
+        self.assertEqual(status["status"], "infrastructure_failure")
+
+    def test_failure_notification_failure_keeps_original_error_and_falls_back_once(self):
+        writes = []
+        async def broken(*args, **kwargs):
+            raise TypeError("original NFV defect")
+        def unavailable_comment(command, **kwargs):
+            writes.append(command[1])
+            return SimpleNamespace(returncode=int(command[1] == "add_comment"),
+                                   stdout="", stderr="gateway unavailable")
+        self.assertEqual(self.execute(extract=broken, submit=unavailable_comment, main=True), 0)
+        self.assertEqual(writes, ["add_comment", "report_incomplete"])
+        status = json.loads((self.output / "review-status.json").read_text())
+        self.assertEqual(status["diagnostic"], "original NFV defect")
+        self.assertEqual(status["terminal_signal"], "report_incomplete")
+        self.assertIn("gateway unavailable", status["reporting_diagnostic"])
+        self.assertEqual(json.loads((self.output / "publication.json").read_text())["returncode"], 1)
+        self.assertEqual(json.loads((self.output / "report_incomplete.json").read_text())["returncode"], 0)
+
+    def test_status_storage_failure_after_submission_does_not_duplicate_publication(self):
+        with patch.object(sandbox, "record_status", side_effect=OSError("read-only evidence")):
+            self.assertEqual(self.execute(main=True), 0)
+        self.assertEqual(self.calls, ["extract", "audit", "submit"])
+        self.assertIn("Could not retain NFV review status artifact", self.stderr.getvalue())
+
+    def test_publication_evidence_storage_failure_does_not_retry_confirmed_submission(self):
+        original_save = sandbox.save
+        def partial_storage_failure(path, value):
+            if Path(path).name == "publication.json":
+                raise OSError("publication receipt storage failed")
+            return original_save(path, value)
+        with patch.object(sandbox, "save", side_effect=partial_storage_failure):
+            self.assertEqual(self.execute(main=True), 0)
+        self.assertEqual(self.calls, ["extract", "audit", "submit"])
+        self.assertIn("Could not retain add_comment submission evidence", self.stderr.getvalue())
+
+    def test_completed_remaining_review_preserves_extraction_infrastructure_failure_status(self):
+        async def partial(*args, output, **kwargs):
+            proposals = await self.extract(*args, output=output, **kwargs)
+            save(output / "extraction.json", {
+                "completed": True, "coverage_gaps": [{"reason": "infrastructure failure"}]})
+            return proposals
+        self.assertEqual(self.execute(extract=partial, main=True), 0)
+        status = json.loads((self.output / "review-status.json").read_text())
+        self.assertEqual(status["status"], "infrastructure_failure")
+        self.assertEqual(status["extraction_coverage_gaps"], 1)
+        self.assertTrue(status["analysis_completed"])
+        self.assertEqual(status["publication"], "submitted")
+        self.assertEqual(self.calls, ["extract", "audit", "submit"])
+
+    def test_user_cancellation_is_not_converted_to_a_failure_comment(self):
+        async def cancelled(*args, **kwargs):
+            raise asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            self.execute(extract=cancelled, main=True)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.notifications)
+
+    def test_supervisor_reports_launch_and_early_process_failures_without_platform_credentials(self):
+        spec = importlib.util.spec_from_file_location(
+            "nfv_test_supervisor", Path(__file__).parents[1] / "sandbox_driver.py")
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+        environment = {**self.environment, "NFV_PYTHON": sys.executable,
+                       "GITHUB_TOKEN": "platform-token"}
+        for failed_launch in (True, False):
+            child = SimpleNamespace(wait=lambda **kwargs: 7)
+            with self.subTest(failed_launch=failed_launch), \
+                    patch.dict(os.environ, environment, clear=True), \
+                    patch.object(driver.subprocess, "Popen",
+                                 side_effect=OSError("missing interpreter") if failed_launch else None,
+                                 return_value=child), \
+                    patch.object(driver.signal, "signal"), \
+                    patch.object(driver.subprocess, "run",
+                                 return_value=SimpleNamespace(returncode=0)) as submitted, \
+                    redirect_stderr(io.StringIO()):
+                self.assertEqual(driver.main(), 0)
+                args, kwargs = submitted.call_args
+                self.assertEqual(args[0], ["safeoutputs", "report_incomplete", "."])
+                self.assertNotIn("GITHUB_TOKEN", kwargs["env"])
+                self.assertEqual(kwargs["env"]["COPILOT_CONNECTION_TOKEN"], "per-run-test-token")
+                record = json.loads((self.output / "supervisor-failure.json").read_text())
+                self.assertEqual(record["status"], "infrastructure_failure")
+                self.assertFalse(record["analysis_completed"])
 
     def test_sdk_shim_strips_platform_auth_preserving_sidecar_token_output_and_exit_status(self):
         package = self.directory / "nfv_workflow"

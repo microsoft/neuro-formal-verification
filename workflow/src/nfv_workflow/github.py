@@ -377,30 +377,47 @@ def collect_sources(ident, files, api, *, side="head", preferred=None):
         sources[path] = {"text": text, "blob_sha": blobs[path]["sha"]}
         captured_bytes += len(text.encode("utf-8"))
         changed[path] = lines
-    comment_only_evidence = {}
+    comment_only_evidence, base_sources, base_omissions = {}, {}, []
     if side == "head":
         from .source_context import LANGUAGES, comment_only_lines
         candidates = [path for path in changed if comment_only_lines(
             sources[path], changed[path], LANGUAGES.get(posixpath.splitext(path)[1].lower()))]
-        if candidates:
+        base_paths = [path for path in changed if posixpath.splitext(path)[1].lower() in LANGUAGES]
+        if base_paths:
             base_tree = api.request(f"{prefix}/git/trees/{ident['base_sha']}?recursive=1")
-            if not base_tree.get("truncated"):
+            if base_tree.get("truncated"):
+                base_omissions.append("Pre-patch source tree truncated; preservation context unavailable")
+            else:
                 base_blobs = {item["path"]: item for item in base_tree["tree"]
                               if item["type"] == "blob" and item.get("mode") in ("100644", "100755")}
-                for path in candidates:
+                base_bytes = 0
+                for path in base_paths:
                     file = next(item for item in files if item["filename"] == path)
-                    base_path = file.get("previous_filename") or path
+                    base_path = source_path(file.get("previous_filename") or path)
                     blob = base_blobs.get(base_path)
-                    if blob is None and file["status"] != "added":
+                    if file["status"] == "added" or blob is None:
+                        base_omissions.append(f"{path}: no pre-patch implementation")
+                        if path in candidates and file["status"] == "added":
+                            comment_only_evidence[path] = {
+                                "base": {"text": "", "blob_sha": None},
+                                "head_blob_sha": sources[path]["blob_sha"]}
                         continue
-                    text = api.blob(repo, blob["sha"]) if blob else ""
-                    if captured_bytes + len(text.encode("utf-8")) > 6_000_000:
+                    try:
+                        text = api.blob(repo, blob["sha"])
+                    except (Abstain, UnicodeError) as exc:
+                        base_omissions.append(f"{path}: pre-patch context unavailable: {exc}")
                         continue
-                    captured_bytes += len(text.encode("utf-8"))
-                    comment_only_evidence[path] = {
-                        "base": {"text": text, "blob_sha": blob["sha"] if blob else None},
-                        "head_blob_sha": sources[path]["blob_sha"],
-                    }
+                    if base_bytes + len(text.encode("utf-8")) > 2_000_000:
+                        base_omissions.append(f"{path}: pre-patch source byte budget exhausted")
+                        continue
+                    base_bytes += len(text.encode("utf-8"))
+                    base_sources[path] = {"path": base_path, "text": text, "blob_sha": blob["sha"],
+                                          "changed_lines": removed_lines(file.get("patch"))}
+                    if path in candidates:
+                        comment_only_evidence[path] = {
+                            "base": {"text": text, "blob_sha": blob["sha"]},
+                            "head_blob_sha": sources[path]["blob_sha"],
+                        }
     # Resolve quoted includes and same-basename headers first. Remaining nearby
     # declarations are a bounded lexical aid, not a claim of whole-program analysis.
     related = set()
@@ -521,6 +538,8 @@ def collect_sources(ident, files, api, *, side="head", preferred=None):
               "source_inventory": sorted(blobs), "source_inventory_complete": True}
     if comment_only_evidence:
         bundle["comment_only_evidence"] = comment_only_evidence
+    if side == "head":
+        bundle.update(base_sources=base_sources, base_context_omissions=base_omissions)
     if side == "base":
         bundle["head_to_base"] = head_to_base
     return bundle

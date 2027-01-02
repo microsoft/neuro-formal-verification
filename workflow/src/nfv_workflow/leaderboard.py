@@ -24,6 +24,14 @@ EXTENDED_REVIEW_BUDGETS = {
     **REVIEW_BUDGETS, "syntax_rounds": 12, "proof_rounds_verif": 12, "proof_rounds": 12,
     "num_refut": 1, "verifier_timeout": 120, "model_timeout": 1200, "entry_seconds": 9000,
 }
+ROOFLINE_REVIEW_BUDGETS = {
+    **REVIEW_BUDGETS, "syntax_rounds": 20, "proof_rounds_verif": 30, "proof_rounds": 30,
+    "num_refut": 5, "verifier_timeout": 600, "model_timeout": 3600, "entry_seconds": 18000,
+}
+ROOFLINE_INFERENCE = {
+    "requested_max_output_tokens": 64000, "reasoning_effort": "medium",
+    "provider_policy": "configured-copilot-provider",
+}
 
 
 def f1_score(summary):
@@ -123,13 +131,18 @@ def leaderboard_data(records, repo, dataset_hash):
     full.sort(key=lambda item: (-f1_score(item[0]), -item[0]["coverage"],
                                -bench.utc_date(item[0]["publication_run_created_at"]).timestamp(),
                                -int(item[0]["run"]["run_id"]), -bench.publication_attempt(item[0])))
-    configurations, extended = {}, {}
+    configurations, extended, roofline = {}, {}, {}
     for record in full:
         run = record[0]["run"]
         if run["model"] not in MODELS:
             continue
         key = (run.get("tool", "nfv"), run.get("backend", "dafny"),
                run["model"], run["dataset_sha256"])
+        if (run.get("profile") == "roofline" and run["model"] == "claude-opus-5.5"
+                and bench.run_backend(run) == "lean"
+                and eligible_budgets(run, ROOFLINE_REVIEW_BUDGETS)
+                and run.get("inference") == ROOFLINE_INFERENCE):
+            roofline.setdefault(key, record)
         if (run["model"] in ("claude-opus-5.5", "gpt-5.6-sol") and bench.run_backend(run) == "lean"
                 and eligible_budgets(run, EXTENDED_REVIEW_BUDGETS)):
             extended.setdefault(key, record)
@@ -162,6 +175,9 @@ def leaderboard_data(records, repo, dataset_hash):
             "review_budgets": REVIEW_BUDGETS,
             "extended_review_budgets": EXTENDED_REVIEW_BUDGETS,
             "extended_leaderboard": [public(record) for record in extended.values()],
+            "roofline_review_budgets": ROOFLINE_REVIEW_BUDGETS,
+            "roofline_inference": ROOFLINE_INFERENCE,
+            "roofline_leaderboard": [public(record) for record in roofline.values()],
             "selection": "Best historical completed full PR-reviewer run per tool, backend and model "
                          "with matching repair and time budgets, selected by F1.",
             "ranking": "F1 (recall = agreement; precision = decisive accuracy), then coverage, then recency.",
@@ -176,9 +192,11 @@ def render_site(data):
     def link(url, label):
         return f'<a href="{escape(url, quote=True)}">{escape(str(label))}</a>'
 
-    def table(rows):
+    def table(rows, *, supplementary=False):
         headers = ["Rank", "System / model", "Backend", "F1", "Recall\n(agreement)",
                    "Precision\n(decisive accuracy)", "Infra failures", "Est. cost", "Evidence"]
+        if supplementary:
+            headers.insert(3, "Budget profile")
         body = []
         for index, row in enumerate(rows, 1):
             run = row["run"]
@@ -204,6 +222,8 @@ def render_site(data):
                 f'Elapsed: {row["elapsed_seconds"] / 60:.1f} min</p>'
                 + f'<p>{escape(row["evidence_validation"])}</p>'
                 + f"<pre>{limits}</pre></div></details>"]
+            if supplementary:
+                cells.insert(3, escape(row["budget_profile"]))
             body.append(f'<tr data-backend="{row["backend"]}">'
                         + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
         return ('<div class="scroll"><table><thead><tr>'
@@ -212,19 +232,38 @@ def render_site(data):
                 + "</tr></thead><tbody>" + "".join(body) + "</tbody></table></div>")
 
     extended = data.get("extended_leaderboard", [])
-    extended_board = ""
-    if extended:
-        extended_board = (
-            '<section id="extended-lean" class="board"><div class="board-head">'
-            '<h2>Supplementary Lean results &mdash; extended budget</h2>'
+    roofline = data.get("roofline_leaderboard", [])
+    supplementary_board = ""
+    if extended or roofline:
+        rows = [{**row, "budget_profile": profile}
+                for profile, results in (("Extended", extended), ("Roofline", roofline))
+                for row in results]
+        rows.sort(key=lambda row: (-row["f1"], -row["coverage"],
+                                  -bench.utc_date(row["publication_run_created_at"]).timestamp(),
+                                  -int(row["run"]["run_id"]), -bench.publication_attempt(row)))
+        supplementary_board = (
+            '<section id="extended-lean" class="board">'
+            + ('<span id="roofline-lean"></span>' if roofline else "")
+            + '<div class="board-head"><h2>Supplementary Lean results</h2>'
             '<span class="pill">Outside the official leaderboard</span></div>'
-            '<p class="board-description">Separate higher-budget Opus 5.5 and GPT-5.6 results; not part of the '
-            'official matched-budget leaderboard above. Twelve draft repairs, twelve verification repairs, '
-            'twelve refutation repairs for one witness; 120-second verifier calls, '
-            '1,200-second model calls and 9,000 seconds per entry. '
-            'Native PR-reviewer evidence, not an imported core-runner experiment.</p>'
-            + table(extended) + '</section><p class="note">The larger allowance is not a monetary '
-            'cap. Expand Details for recorded limits and provenance.</p>')
+            '<p class="board-description">Extended-budget and roofline runs, ordered by F1, then coverage '
+            'and recency. Budgets differ: these scores are not budget-matched and never displace '
+            'the official leaderboard or README card. Expand Details for each run&apos;s limits and provenance.</p>'
+            + table(rows, supplementary=True)
+            + '<details class="board-description"><summary>Budget profiles</summary>'
+            '<p><strong>Extended:</strong> Opus 5.5 and GPT-5.6; twelve draft repairs, '
+            'twelve verification repairs, twelve refutation repairs for one witness; '
+            '120-second verifier calls, 1,200-second model calls and 9,000 seconds per entry.</p>'
+            '<p><strong>Roofline:</strong> One-off Lean / Opus 5.5 experiment; twenty draft repairs, '
+            'thirty verification repairs, thirty refutation repairs across five witnesses; '
+            '600-second verifier calls, 3,600-second model calls and 18,000 seconds per entry. '
+            'Requested medium reasoning effort and '
+            '64,000 output tokens including reasoning; provider acceptance does not establish '
+            'that these requests are fully honored. Not a demonstrated upper bound.</p>'
+            '<p>Both profiles disable assumption minimization and retain unchanged native model, domain '
+            'and witness checks. Only completed 206-entry native PR-reviewer runs matching each profile '
+            'appear here. The allowances are not monetary caps. Infrastructure failures remain in the full '
+            'denominator; incomplete cost accounting is unavailable, not zero.</p></details></section>')
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -325,7 +364,7 @@ Rankings use F1, then coverage and recency. All entries use the full benchmark.<
 proofs of source correctness or confirmed source bugs. Entries use the PR-reviewer pipeline;
 matching budgets do not establish equivalent source modeling across commits or backends.
 Expand Details for provenance.</p>
-{extended_board}
+{supplementary_board}
 <details id="metrics" class="methodology"><summary>About the benchmark &amp; scoring</summary>
 <p>206 Python programs, their docstrings and complete supplied postconditions.
 Inherited correct/incorrect labels are not independently proved ground truth.
@@ -347,7 +386,8 @@ missing accounting is unavailable, not zero.</p>
 {link(home + "/blob/dev/paper/DATA_PROVENANCE.md", "attribution")}.</p>
 <p>Best historical scores may come from older NFV versions. Pilots, incomplete runs and independent
 verification/refutation sweeps are excluded. Only native Dafny/Lean PR-reviewer results are ranked;
-core-runner experiments are not imported. The supplementary extended-budget Lean section is
+core-runner experiments are not imported. The supplementary Lean section combines extended-budget
+and roofline runs with labeled profiles; it is
 explicitly outside the default budget and never displaces a default-budget result.
 The matched-budget ranking requires both backends to record:
 six syntax repairs, five verification repairs, ten refutation repairs across five witness candidates,
@@ -388,7 +428,17 @@ def publication_records(api, repo, records, holds):
 def build_site(api, repo, dataset, output, *, holds=()):
     repo = repository(repo)
     dataset_hash = hashlib.sha256(Path(dataset).read_bytes()).hexdigest()
-    _, _, records, _, _ = bench.archived_statistics(api, repo)
+    discussions, _, records, _, _ = bench.archived_statistics(api, repo)
+    dashboard = (bench.marked_item(discussions, f"<!-- nfv-benchmark-dashboard:{repo}:compact -->")
+                 or bench.marked_item(discussions, f"<!-- nfv-benchmark-dashboard:{repo} -->"))
+    dashboard_url = dashboard["url"] if dashboard else f"https://github.com/{repo}/discussions"
+    if not re.fullmatch(rf"https://github\.com/{re.escape(repo)}/discussions(?:/[1-9]\d*)?", dashboard_url):
+        raise Abstain("Invalid benchmark dashboard URL")
+    dashboard_link = escape(dashboard_url, quote=True)
+    redirect = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+                f'<meta http-equiv="refresh" content="0;url={dashboard_link}">'
+                '<title>NFV benchmark dashboard</title></head>'
+                f'<body><a href="{dashboard_link}">Open the benchmark dashboard</a></body></html>\n')
     records = publication_records(api, repo, records, holds)
     data = leaderboard_data(records, repo, dataset_hash)
     if not data["leaderboard"]:
@@ -401,4 +451,5 @@ def build_site(api, repo, dataset, output, *, holds=()):
                      output / "benchmark.svg")
     (output / "index.html").write_text(html, encoding="utf-8", newline="\n")
     (output / "leaderboard.json").write_text(encoded, encoding="utf-8", newline="\n")
+    (output / "dashboard.html").write_text(redirect, encoding="utf-8", newline="\n")
     (output / ".nojekyll").write_text("", encoding="utf-8")

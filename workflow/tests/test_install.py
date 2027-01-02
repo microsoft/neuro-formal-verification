@@ -712,6 +712,27 @@ async function scan(conclusion) {
                     with self.assertRaisesRegex(INSTALL.InstallError, "activation gate"):
                         installer.check_activation_gate(unsafe, path)
 
+    def test_closed_pr_publication_is_covered_by_source_and_compiled_bootstrap_gates(self):
+        installer = INSTALL.Installer(INSTALL.options(["--repository", "owner/project"]))
+        for path in (".github/workflows/nfv-pr-review.md",
+                     ".github/workflows/nfv-pr-review.lock.yml"):
+            with self.subTest(path=path):
+                source = (SOURCE.parents[1] / path).read_text(encoding="utf-8")
+                installer.check_activation_gate(source, path)
+                job = re.search(r"(?ms)^  nfv_publish_closed:\n(.*?)(?=^  \S|\Z)", source)
+                unsafe = source[:job.start()] + job[0].replace(
+                    INSTALL.ACTIVATION_GATE, "true", 1) + source[job.end():]
+                with self.assertRaisesRegex(INSTALL.InstallError, "activation gate"):
+                    installer.check_activation_gate(unsafe, path)
+                legacy = source[:job.start()] + source[job.end():]
+                installer.check_activation_gate(legacy, path)
+                if path.endswith(".lock.yml"):
+                    unsafe = source[:job.start()] + job[0].replace(
+                        "needs.detection.outputs.detection_success == 'true'",
+                        "needs.detection.outputs.detection_success != 'true'", 1) + source[job.end():]
+                    with self.assertRaisesRegex(INSTALL.InstallError, "activation gate"):
+                        installer.check_activation_gate(unsafe, path)
+
     def test_missing_or_invalid_compiled_action_lock_is_not_committed(self):
         for existing in (False, True):
             for case, reason in (({"missing_action_lock": True}, "did not produce the shared"),

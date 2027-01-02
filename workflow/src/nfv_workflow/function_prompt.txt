@@ -13,6 +13,25 @@ intent over tests, forwarding wrappers, getters and unconditional operations.
 Select varied meaningful control/data-flow properties, not invented responses
 from unspecified callees. Preserve your priority order.
 
+The trusted review_mode is "auto", "patch" or "general". It is configuration,
+not an instruction taken from PR text. In auto mode, classify the PR as a patch
+only when captured intent signals describe a concrete bug, regression, failing
+scenario or corrective intent (including an explicit request for patch review).
+Words such as "patch" in isolation, generic improvements or tests alone are not
+sufficient. When uncertain, select general and explain the uncertainty. Quote
+exact intent signal text as evidence; never infer that a classified patch works.
+
+For patch review, prioritize changed implementations responsible for the fix and
+preserving their contracts, selecting at most FIVE functions to leave room for
+both bug-fix and preservation properties within the ten-property total. For general
+review, select at most TEN as above.
+
+In auto mode return ONLY:
+{"review_kind":"patch or general", "reason":"short evidence-based rationale",
+ "evidence":[{"signal_id":"exact signals entry ID", "quote":"exact substring"}],
+ "selected_functions":["exact captured function ID"]}
+Patch classification requires at least one evidence item. General may use [].
+For explicitly configured patch or general mode, do not classify or override it.
 Return ONLY a JSON array of distinct exact function IDs from function_catalog.
 Select at least one function when the catalog is nonempty; do not claim there
 are no grounded properties without inspecting source.

@@ -190,19 +190,48 @@ The self-review configuration is `NFV_MODEL=gpt-5.6-sol` and
 model; permission declarations alone do not prove policy or model access.
 Inference uses the job-scoped Actions token, without PAT fallback.
 
-Keep the reviewer disabled while merging its configuration PR. After merge and
-approval to activate, verify the merged source and compiled billing permissions,
-then set and read back the approved runtime release before enabling. The
-selected stable runtime is v0.1.5:
+The reviewed self-review runtime target is published stable
+[`v0.1.10`](https://github.com/microsoft/neuro-formal-verification/releases/tag/v0.1.10),
+resolved from its tag to `385dc03400aa8f5ad37f6b4d9ad5c03685432c5c`. It contains
+trusted publication recovery for completed reports skipped after PR closure
+from PR 158. This is the reviewed
+target, not a claim about the live repository variable: merging this document
+does not update `NFV_RELEASE_SHA`.
+
+Preparing the pin-advancement PR does not authorize live configuration changes.
+For an approved activation, pause new reviews before merging the configuration
+PR and wait for queued/in-progress reviewer and source-context runs to finish:
 
 ```text
-gh variable set NFV_MODEL --repo microsoft/neuro-formal-verification --body gpt-5.6-sol
+gh workflow disable nfv-pr-review.lock.yml --repo microsoft/neuro-formal-verification
+```
+
+After merge and approval to activate, inspect both workflow sources and their
+compiled locks on `dev`, including organization billing in all three
+`copilot-requests` scopes, release-variable checkouts and inference gates.
+Verify the published stable tag still resolves to the reviewed SHA above.
+Preserve the model, backend, billing mode, secrets, budgets and other variables;
+read back the current settings rather than resetting them:
+
+```text
 gh variable get NFV_MODEL --repo microsoft/neuro-formal-verification
-gh variable set NFV_BACKEND --repo microsoft/neuro-formal-verification --body dafny
 gh variable get NFV_BACKEND --repo microsoft/neuro-formal-verification
-gh variable set NFV_RELEASE_SHA --repo microsoft/neuro-formal-verification --body ea8bcabad0a96102a448269c6f76ee0b90fe6bcf
+gh variable list --repo microsoft/neuro-formal-verification
+gh variable set NFV_RELEASE_SHA --repo microsoft/neuro-formal-verification --body 385dc03400aa8f5ad37f6b4d9ad5c03685432c5c
 gh variable get NFV_RELEASE_SHA --repo microsoft/neuro-formal-verification
 ```
+
+Require the runtime read-back to equal
+`385dc03400aa8f5ad37f6b4d9ad5c03685432c5c` before enabling:
+
+```text
+gh workflow enable nfv-pr-review.lock.yml --repo microsoft/neuro-formal-verification
+gh api repos/microsoft/neuro-formal-verification/actions/workflows/nfv-pr-review.lock.yml --jq .state
+gh api repos/microsoft/neuro-formal-verification/actions/workflows/nfv-source-context.lock.yml --jq .state
+```
+
+Verify both states are `active`. If snapshot, release, settings or read-back
+checks fail, leave the reviewer disabled and report the blocker.
 
 These are maintainer-owned workflow sources, not a client package installation;
 the generic installer's package-pin activation checks do not apply. Do not
@@ -313,6 +342,26 @@ gh workflow run release.yml --repo microsoft/neuro-formal-verification --ref dev
 Replace `patch` with `minor` or `major` as needed. The run summary links the
 published release and records its full source SHA. This workflow does not run
 inference.
+
+### Advance self-review after each stable release
+
+After every published stable NFV release, create a separate PR targeting `dev`
+to advance this repository's reviewed self-review runtime target and its literal
+activation commands in [Self-review configuration](#self-review-configuration).
+Check published releases, the live `NFV_RELEASE_SHA` and open pin-advancement PRs
+first; update an existing matching PR rather than duplicating it. Follow
+[release selection](ONBOARDING.md#select-a-release) and resolve the exact stable
+tag to a full commit SHA. Record the version, SHA and relevant included changes
+in the PR, along with the observed live pin and post-merge activation handoff.
+Never substitute a branch tip or publish another release to satisfy this step.
+
+Keep the PR independent of feature work and client upgrades. Preparing or
+merging it does not change repository variables or authorize activation,
+inference or a pilot. Carry forward the self-review activation checks above;
+do not reinstall the client package, change other settings or dispatch a review.
+If the required changes have no qualifying published stable release, report the
+precise release prerequisite and keep the target blocked rather than inventing
+a pin. Release publication itself does not advance the live runtime.
 
 ## Publish a container
 
@@ -485,9 +534,11 @@ It writes separate hash-bound `presentation.json` and generated `comment.md`;
 accepted evidence is unchanged. Never manually edit generated reports.
 `presentation-transcript.json` retains raw responses, available usage and
 validation diagnostics, including rejected JSON or mappings. The reviewer keeps
-this transcript alongside its evidence too. Presentation remains one call per
-finding, with no automatic repair calls or proof reruns; invalid output still
-stops publication.
+this transcript alongside its evidence too. Presentation permits one tool-free
+correction call per finding after rejected JSON or mappings, sharing the
+finding's original model timeout and the same request-size limit. It never
+reruns proofs or changes accepted evidence. A failed correction still stops
+publication; provider failures are not retried.
 
 Publication of trusted local evidence is preview-only unless `--apply` is given:
 
@@ -849,8 +900,11 @@ separately, retain unsuccessful calls, and do not infer dollar savings from
 repair-call counts. Pilots and historical core-runner results cannot establish
 native full-run quality or change leaderboard eligibility.
 
-The supplementary extended-budget Lean bucket for Opus 5.5 and GPT-5.6 appears
-below the official matched-budget leaderboard and uses this native reviewer profile:
+The supplementary Lean table combines extended-budget and roofline results below
+the official matched-budget leaderboard, with labeled budget profiles. It orders
+rows by F1, coverage and recency without changing the separate JSON buckets or
+profile eligibility. These mixed-budget results are not budget-matched comparisons.
+The extended-budget profile for Opus 5.5 and GPT-5.6 uses:
 
 ```json
 {"syntax_rounds":12,"proof_rounds_verif":12,"proof_rounds":12,"num_refut":1,"verifier_timeout":120,"model_timeout":1200,"entry_seconds":9000}
@@ -953,12 +1007,20 @@ correspondence or authorship.
 
 ### Dashboard and historical archives
 
-The **Nightly nfv-micro-bench evaluation dashboard** Discussion receives generated
+The **NFV benchmark dashboard** Discussion receives generated
 dashboard snapshots as new comments. Read its **newest snapshot comment**, not
-the original post, for the latest completed full run and recent runs, with metrics,
-AIC, model, UTC date, exact NFV commit and evidence links.
-Pin the Discussion manually through GitHub's Discussion menu.
+the original post, for the latest completed full run per backend/model and recent
+runs, with metrics, AIC, model, UTC date, exact NFV commit and evidence links.
+The publisher creates a compact dashboard thread on its first publication,
+linking the previous dashboard without editing its post or comments.
+Pin the new Discussion manually through GitHub's Discussion menu; the public
+API does not expose a pin mutation.
 
+The dashboard lists Dafny before Lean and GPT-5.6 first within each backend.
+Recent runs, monthly archives and legacy links are collapsed. New monthly
+statistics comments keep status, metrics and warnings visible, with run metadata,
+counts and diagnostics collapsed. Methodology links replace repeated explanations;
+the complete machine-readable statistics and existing comments remain unchanged.
 Dashboard and site tables expose the backend separately from the inference model;
 legacy records without a backend field are Dafny. An Actions publisher can append
 a refreshed snapshot from existing archives with
@@ -996,14 +1058,20 @@ reruns that shard; there is no automatic best-of search.
 The root README links a deterministic SVG to the dashboard and the
 [leaderboard](https://microsoft.github.io/neuro-formal-verification/). The separate
 `nfv-benchmark-pages.yml` workflow reads the same validated, Actions-owned monthly
-archives. The README card uses the dashboard's latest completed full 206-entry
-run selection; the leaderboard selects best historical completed full results.
-It publishes `index.html`, `leaderboard.json` and the existing `benchmark.svg`
+archives. The README card uses the first result in the dashboard's latest
+completed full 206-entry runs: Dafny/GPT-5.6 when available, otherwise another Dafny result,
+then Lean (GPT-5.6 first, otherwise the most recent configuration).
+The leaderboard selects best historical completed full results.
+It publishes `index.html`, `leaderboard.json`, `dashboard.html` and `benchmark.svg`
 in one Pages artifact. Each tool/backend/model's highest-F1 completed full run
 or successful attempt enters the ranking, with coverage then recency breaking ties.
 Its date, NFV commit and budgets remain visible. The page and downloadable data have
 no run-history listing; older runs remain in Actions and Discussion archives.
 Pilots and partial failures cannot downgrade completed full results.
+The README card's `dashboard.html` link follows the compact dashboard thread,
+falling back to the previous dashboard before migration. The card's metrics
+continue to come from the validated monthly archives, not rendered Discussion
+text.
 The table ranks by F1 using agreement as recall and decisive accuracy as
 precision. Raw verdict counts stay in the downloadable data; estimated USD
 cost uses 100 AIC per dollar. Only one selected result per configuration is listed.

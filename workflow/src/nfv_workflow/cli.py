@@ -69,11 +69,13 @@ def input_index(bundle):
             "context_omissions": bundle.get("context_omissions", [])}
 
 
-async def propose(bundle, model, intent_only=False, output=None):
+async def propose(bundle, model, intent_only=False, output=None, *, review_mode=None):
+    if intent_only:
+        from .extraction import extract, review_mode as resolve_mode
+        review_mode = resolve_mode(review_mode)
     async with inference_chat(model, "extraction") as chat:
         if intent_only:
-            from .extraction import extract
-            return await extract(bundle, chat, output=output)
+            return await extract(bundle, chat, output=output, mode=review_mode)
         prompt = read_prompt("proposal_prompt.txt")
         from .general import json_answer
         return json_answer((await chat.ask(prompt, json.dumps(bundle), timeout=240)).text)
@@ -255,6 +257,12 @@ def audit(proposals_path, limits, followup_options=None, *, render_report=True, 
     for name in ("comment.md", "presentation.json", "presentation-diagnostics.json", "report.json", "followups.json"):
         (output / name).unlink(missing_ok=True)
     bundle = load(bundle_path)
+    extraction = optional_artifact(output / "report.json", "extraction.json")
+    if extraction is not None and (
+            not isinstance(extraction, dict) or extraction.get("completed") is not True
+            or extraction.get("identity") != bundle["identity"]
+            or extraction.get("proposals") != proposals):
+        raise Abstain("Extraction evidence does not match the completed source snapshot and proposals")
     save(output / "bundle.json", bundle)
     save(output / "proposals.json", proposals)
     limits = limits if isinstance(limits, Limits) else Limits(*limits)
@@ -292,9 +300,9 @@ def audit(proposals_path, limits, followup_options=None, *, render_report=True, 
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     evidence = f"{server}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     saved_followups = optional_artifact(output / "report.json", "followups.json")
-    body = (local_comment(report, bundle, presentation, saved_followups) if local else
+    body = (local_comment(report, bundle, presentation, saved_followups, extraction=extraction) if local else
             comment(report, bundle, evidence, len(proposals), presentation=presentation,
-                    followups=saved_followups))
+                    followups=saved_followups, extraction=extraction))
     (output / "comment.md").write_text(body, encoding="utf-8", newline="\n")
     summary["comment"] = str(output / "comment.md")
     return summary
@@ -338,6 +346,8 @@ def main(argv=None):
     p.add_argument("--model", required=True)
     p.add_argument("--out", required=True)
     p = commands.add_parser("extract", help="Postulate nontrivial properties from intent and source")
+    p.add_argument("--review-mode", choices=("auto", "patch", "general"),
+                   help="Extraction focus (default: NFV_REVIEW_MODE, or auto)")
     p.add_argument("--bundle", required=True)
     p.add_argument("--model", required=True)
     p.add_argument("--out", required=True)
@@ -431,7 +441,7 @@ def main(argv=None):
             save(args.out, asyncio.run(propose(load(args.bundle), args.model)))
         elif args.command == "extract":
             save(args.out, asyncio.run(propose(load(args.bundle), args.model, intent_only=True,
-                                              output=Path(args.out).parent)))
+                                              output=Path(args.out).parent, review_mode=args.review_mode)))
         elif args.command == "run":
             limits = command_limits(args)
             options = followup_options(args)

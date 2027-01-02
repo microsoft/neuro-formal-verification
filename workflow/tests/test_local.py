@@ -96,6 +96,8 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(data["identity"]["source_sha"], head)
         self.assertEqual(data["sources"]["subject.py"]["text"], committed)
         self.assertEqual(data["changed"]["subject.py"], [1, 3])
+        self.assertIn("return x\n", data["base_sources"]["subject.py"]["text"])
+        self.assertEqual(data["base_sources"]["subject.py"]["changed_lines"], [2])
         self.assertIn("helper.py", data["sources"])
         self.assertFalse(marker.exists())
         (self.directory / "subject.py").write_text("another uncommitted change", encoding="utf-8")
@@ -156,7 +158,7 @@ class LocalTests(unittest.TestCase):
                 patch.object(local, "launch") as launch, redirect_stdout(io.StringIO()) as output:
             code = cli.main(["local", "--runs-dir", str(self.directory), "start", "--pr", url,
                              "--intent-file", str(intent_path), "--runtime", "docker",
-                             "--model", "test-model", "--authorize-inference"])
+                             "--model", "test-model", "--review-mode", "patch", "--authorize-inference"])
         self.assertEqual(code, 0, output.getvalue())
         collect_pr.assert_called_once_with(url, api.return_value)
         capture.assert_not_called()
@@ -168,6 +170,7 @@ class LocalTests(unittest.TestCase):
         launch.assert_called_once()
         self.assertEqual(launch.call_args.args[1]["image"], "sha256:trusted-image")
         self.assertEqual(launch.call_args.args[1]["backend"], "dafny")
+        self.assertEqual(local.load(directory / "run.json")["review_mode"], "patch")
         self.assertEqual(launch.call_args.args[1]["bundle_sha256"], hashlib.sha256(
             (directory / "inputs" / "bundle.json").read_bytes()).hexdigest())
 
@@ -252,6 +255,7 @@ class LocalTests(unittest.TestCase):
 
     def test_review_worker_reuses_extraction_and_audit_and_preserves_input(self):
         directory, config = self.task_directory()
+        config["review_mode"] = "patch"
         data, claim, _ = fixture()
         data["identity"]["source_kind"] = "local-change"
         input_path = directory / "inputs" / "bundle.json"
@@ -261,12 +265,14 @@ class LocalTests(unittest.TestCase):
         config["bundle_sha256"] = hashlib.sha256(original).hexdigest()
         with patch.object(local, "preflight"), patch.object(cli, "propose", new_callable=AsyncMock,
                                                            return_value=[claim]) as extract, \
-                patch.object(cli, "audit") as audit, patch.dict(os.environ, {"NFV_BACKEND": "lean"}):
+                patch.object(cli, "audit") as audit, \
+                patch.dict(os.environ, {"NFV_BACKEND": "lean", "NFV_REVIEW_MODE": "general"}):
             local.execute(directory, config)
             self.assertEqual(os.environ["NFV_BACKEND"], "dafny")
         self.assertEqual(input_path.read_bytes(), original)
         self.assertEqual(local.load(directory / "evidence" / "proposals.json"), [claim])
         self.assertTrue(extract.call_args.kwargs["intent_only"])
+        self.assertEqual(extract.call_args.kwargs["review_mode"], "patch")
         self.assertTrue(audit.call_args.kwargs["local"])
         self.assertNotIn("backend", audit.call_args.kwargs)
         input_path.write_text("{}", encoding="utf-8")

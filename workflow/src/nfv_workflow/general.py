@@ -139,6 +139,10 @@ def select_properties(raw, bundle, rejected=None):
             if language not in set(LANGUAGES.values()) or (expected != language and not (
                     Path(path).suffix.lower() == ".h" and language in ("c", "cpp"))):
                 raise Abstain("Unsupported or mismatched source language")
+            if "purpose" in value and value["purpose"] not in ("bug_fix", "preservation"):
+                raise Abstain("Unknown patch property purpose")
+            if value.get("purpose") == "preservation" and value.get("origin") != "base":
+                raise Abstain("Preservation properties require captured pre-patch source evidence")
         except (Abstain, KeyError, TypeError, AttributeError) as exc:
             if rejected is None:
                 raise
@@ -151,9 +155,12 @@ def select_properties(raw, bundle, rejected=None):
             continue
         seen.add(key)
         claim = {key: value[key] for key in ("path", "lines", "signal_id", "quote", "property")}
-        for field in ("origin", "function_id"):
+        for field in ("origin", "function_id", "purpose"):
             if field in value:
                 claim[field] = value[field]
+        if value.get("origin") == "base":
+            from .source_context import base_quote
+            claim["base_quote"] = base_quote(bundle, value)
         if bound_quote is not None:
             claim["source_quote"] = bound_quote
         claim["language"] = language
@@ -168,7 +175,8 @@ def select_properties(raw, bundle, rejected=None):
 def validate_selected_claim(claim, bundle):
     rebound = select_properties([claim], bundle)[0]
     if (rebound["id"] != claim["id"] or "source_quote" in claim
-            and rebound.get("source_quote") != claim["source_quote"]):
+            and rebound.get("source_quote") != claim["source_quote"]
+            or rebound.get("base_quote") != claim.get("base_quote")):
         raise Abstain("Property identity or captured source quote changed")
 
 
@@ -628,8 +636,9 @@ async def run(bundle, properties, output, chat, limits=None, verifier=None, *, b
     total = completed + len(claims)
     for checked, claim in enumerate(claims, completed + 1):
         entry = {k: claim[k] for k in ("id", "path", "lines", "quote", "property")}
-        if "origin" in claim:
-            entry["origin"] = claim["origin"]
+        for field in ("origin", "purpose"):
+            if field in claim:
+                entry[field] = claim[field]
         entry.update(formalized=None, status=INVALID)
         report["properties"].append(entry)
         infrastructure_failure = False

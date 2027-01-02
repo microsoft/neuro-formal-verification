@@ -78,7 +78,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("python -m unittest discover -s tests", contributing)
         self.assertIn("[AGENTS.md](AGENTS.md)", contributing)
         for required in (
-            "naming clearance", "authoring-team permission", "legal/IP",
+            "naming clearance", "authoring-team permission",
             "Microsoft organization", "not release approval",
         ):
             self.assertIn(required, contributing)

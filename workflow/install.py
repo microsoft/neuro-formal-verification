@@ -255,6 +255,8 @@ class Installer:
             if path.endswith("nfv-pr-review.md"):
                 expected = 3 if any(f"\n  {job}:\n" in frontmatter
                                     for job in ("nfv_admission", "admission")) else 2
+                if "\n  nfv_publish_closed:\n" in frontmatter:
+                    expected += 1
             if len(conditions) != expected or any(
                     condition != ACTIVATION_GATE and not condition.startswith(ACTIVATION_GATE + " && ")
                     for condition in conditions):
@@ -268,11 +270,20 @@ class Installer:
                 jobs.extend(job for job in ("nfv_admission", "admission")
                             if f"\n  {job}:\n" in source)
                 jobs.append("repository_context")
+                if "\n  nfv_publish_closed:\n" in source:
+                    jobs.append("nfv_publish_closed")
             for job in jobs:
                 block = re.search(rf"(?ms)^  {job}:\n(.*?)(?=^  \S|\Z)", source)
                 condition = re.search(r"(?m)^    if: ([^\n]*(?:\n      [^\n]*)*)", block[1]) if block else None
-                if not condition or not re.match(
-                        rf"(?:>\s*)?\(*{re.escape(ACTIVATION_GATE)}(?=\s*(?:&&|\)|$))", condition[1]):
+                expression = condition[1] if condition else ""
+                if job == "nfv_publish_closed":
+                    detected = re.fullmatch(
+                        re.escape('"${{ needs.detection.result == \'success\' && '
+                                  "needs.detection.outputs.detection_success == 'true' && (") +
+                        r"(.*)" + re.escape(') }}"'), expression)
+                    expression = detected[1] if detected else ""
+                if not re.match(
+                        rf"(?:>\s*)?\(*{re.escape(ACTIVATION_GATE)}(?=\s*(?:&&|\)|$))", expression):
                     raise InstallError(f"Compiled workflow lacks its activation gate: {path}:{job}")
 
     def snapshot_shared_files(self):

@@ -33,6 +33,11 @@ For source-inferred claims, claim.source_quote binds the quote to its captured
 path, exact line range and text. claim.lines are separate changed anchors and
 need not contain that quote. Never move the quote to a changed line or treat a
 changed anchor as the quote's location.
+For preservation claims, claim.base_quote is pre-patch specification evidence
+bound to the base snapshot, not the implementation under verification. Translate
+only the patched head source in source_scope and check the complete preservation
+property against it. Never assume that property or translate the base code
+instead. The purpose does not relax domain, model-validation or proof requirements.
 
 Honor language_semantics, preserving numeric types, widths, overflow, evaluation
 order, aliasing, mutable state, exceptions and termination as relevant. Python

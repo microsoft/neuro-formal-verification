@@ -11,10 +11,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import traceback
 
 from .cli import audit, audit_limits, awf_provider, collection_status, load, propose, save, require_backend
 from .github import Abstain
-from .outcomes import InfrastructureFailure, InferenceFailure
 from .summary import review_summary
 
 
@@ -23,8 +23,13 @@ def submit(output, command, payload):
         ["safeoutputs", command, "."], input=json.dumps(payload, ensure_ascii=False),
         capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
-    save(output / "publication.json", {"tool": command, "returncode": result.returncode,
-                                     "stdout": result.stdout, "stderr": result.stderr})
+    filename = "publication.json" if command in ("add_comment", "noop") else f"{command}.json"
+    try:
+        save(output / filename, {"tool": command, "returncode": result.returncode,
+                                "stdout": result.stdout, "stderr": result.stderr})
+    except Exception as exc:
+        print(f"Could not retain {command} submission evidence: {type(exc).__name__}: {exc}",
+              file=sys.stderr, flush=True)
     if result.returncode:
         raise Abstain("Safe-output submission failed: " + result.stderr[-2000:])
 
@@ -37,6 +42,14 @@ def review(status=None):
         raise Abstain("NFV sandbox driver requires the gh-aw AWF runtime")
     if any(env.get(key) for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")):
         raise Abstain("Do not expose GitHub credentials to the NFV sandbox driver")
+    if not env.get("NFV_OUT"):
+        raise Abstain("Trusted collection must configure the NFV output")
+    output = Path(env["NFV_OUT"])
+    output.mkdir(parents=True, exist_ok=True)
+    # Claim the attempt before fallible setup; retries must never submit a second comment.
+    with (output / "sandbox-run.json").open("x", encoding="utf-8") as stream:
+        json.dump({"execution": "sandboxed-foreground"}, stream)
+    status["attempt_started"] = True
     if not env.get("COPILOT_PROVIDER_BASE_URL") or not env.get("COPILOT_PROVIDER_TYPE"):
         raise Abstain("gh-aw must resolve the SDK provider through AWF reflection")
     awf_provider()
@@ -47,11 +60,6 @@ def review(status=None):
         raise Abstain("The gh-aw SDK sidecar and per-run connection token are required")
     if not all(env.get(key) for key in ("NFV_BUNDLE", "NFV_MODEL", "NFV_OUT")):
         raise Abstain("Trusted collection must configure NFV inputs, model and output")
-    output = Path(env["NFV_OUT"])
-    output.mkdir(parents=True, exist_ok=True)
-    # A harness retry must not restart an audit or submit a second write intent.
-    with (output / "sandbox-run.json").open("x", encoding="utf-8") as stream:
-        json.dump({"execution": "sandboxed-foreground"}, stream)
     status["stage"] = "inputs"
     if env.get("NFV_COLLECTION_STATUS"):
         collection = collection_status(env["NFV_COLLECTION_STATUS"])
@@ -80,6 +88,8 @@ def review(status=None):
         return {"status": "skipped", "publication": "not_needed"}
     if extraction.get("completed") is not True:
         raise Abstain("Property extraction is incomplete")
+    gaps = extraction.get("coverage_gaps", [])
+    status["extraction_coverage_gaps"] = len(gaps)
     proposals_path = output / "proposals.json"
     save(proposals_path, proposals)
     status["stage"] = "audit"
@@ -95,6 +105,8 @@ def review(status=None):
     status["publication"] = "unconfirmed"
     submit(output, "add_comment", {"body": body})
     status["publication"] = "submitted"
+    if any(gap["reason"] == "infrastructure failure" for gap in gaps):
+        summary = {**summary, "status": "infrastructure_failure"}
     return {**summary, "publication": "submitted"}
 
 
@@ -113,6 +125,42 @@ def record_status(status):
         save(path.parent / "summary.json", summary)
 
 
+def notify_failure(status):
+    if status["publication"] in ("submitted", "not_needed"):
+        return True
+    if not status.get("attempt_started"):
+        return False
+    output = Path(os.environ["NFV_OUT"])
+    if status["publication"] == "not_attempted":
+        try:
+            from .publish import failure_comment
+            server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+            evidence = (f"{server}/{os.environ.get('GITHUB_REPOSITORY', '')}"
+                        f"/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}")
+            body = failure_comment(status, evidence)
+            status["publication"] = "unconfirmed"
+            submit(output, "add_comment", {"body": body})
+            status["publication"] = "submitted"
+            return True
+        except Exception as exc:
+            status["reporting_diagnostic"] = f"{type(exc).__name__}: {exc}"[:3000]
+            print("NFV failure-comment submission failed: " + status["reporting_diagnostic"],
+                  file=sys.stderr, flush=True)
+    # A comment may already be queued. Report incompleteness, never retry that write.
+    try:
+        submit(output, "report_incomplete", {
+            "reason": f"NFV infrastructure failure during {status['stage']}",
+            "details": f"{status['error_type']}: {status['diagnostic']}"[:3000],
+        })
+        status["terminal_signal"] = "report_incomplete"
+        return True
+    except Exception as exc:
+        status["terminal_reporting_diagnostic"] = f"{type(exc).__name__}: {exc}"[:3000]
+        print("NFV terminal failure notification failed: " + status["terminal_reporting_diagnostic"],
+              file=sys.stderr, flush=True)
+        return False
+
+
 def main():
     status = {"schema": 1, "kind": "nfv-review-attempt", "status": "in_progress",
               "completed": False, "analysis_completed": False,
@@ -120,19 +168,24 @@ def main():
     try:
         summary = review(status)
         skipped = summary.get("status") in ("superseded", "skipped")
-        status.update(status=summary["status"] if skipped else "completed", completed=not skipped)
+        status.update(status=summary.get("status", "completed"), completed=not skipped)
         record_status(status)
         print(json.dumps(summary), flush=True)
-    except (Abstain, InfrastructureFailure, OSError, ValueError, KeyError, TypeError, RuntimeError,
-            subprocess.SubprocessError) as exc:
-        status.update(status="infrastructure_failure", completed=True, diagnostic=str(exc))
+    except Exception as exc:
+        status.update(status="infrastructure_failure", completed=True, diagnostic=str(exc)[:3000],
+                      error_type=type(exc).__name__, traceback=traceback.format_exc())
         print(f"NFV sandbox audit failed: {exc}", file=sys.stderr, flush=True)
         try:
+            notified = notify_failure(status)
+        except Exception as reporting_error:
+            notified = False
+            print(f"NFV failure reporting unavailable: {reporting_error}", file=sys.stderr, flush=True)
+        try:
             record_status(status)
-        except OSError as write_error:
+        except Exception as write_error:
             print(f"Could not retain NFV review status artifact: {write_error}",
                   file=sys.stderr, flush=True)
-        return 1
+        return 0 if notified else 1
     return 0
 
 

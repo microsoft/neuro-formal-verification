@@ -16,6 +16,7 @@ from nfv_workflow.general import (LANGUAGE_GUIDES, Limits, json_answer, reachabl
 from nfv_workflow.general_gates import annotate, validate_translation, witness_bridge
 from nfv_workflow.github import Abstain
 from nfv_workflow.publish import dafny_block, relevant_code, render, source_block, source_calls
+from nfv_workflow.source_context import function_catalog
 
 
 SOURCES = {
@@ -156,6 +157,28 @@ class GeneralTests(unittest.TestCase):
         limits = Limits()
         self.assertEqual((limits.syntax_rounds, limits.proof_rounds, limits.proof_rounds_verif,
                           limits.num_refut), (6, 10, 5, 5))
+
+    @unittest.skipUnless(shutil.which("dafny"), "Requires real Dafny")
+    def test_pre_patch_preservation_refutes_a_regression_in_the_patched_model(self):
+        bundle, claim, translation = fixture()
+        path = claim["path"]
+        bundle["base_sources"] = {path: {
+            "path": path, "text": bundle["sources"][path]["text"].replace("return r + 1;", "return r;"),
+            "blob_sha": "e" * 40, "changed_lines": [4]}}
+        claim.update(function_id=function_catalog(bundle)["functions"][0]["id"],
+                     origin="base", purpose="preservation", signal_id=f"base:{path}",
+                     quote="return r;")
+        report = self.execute(bundle, claim, Chat([translation]),
+                              limits=refutation_limits(proof_rounds=0))
+        self.assertFalse(report["errors"], report)
+        self.assertFalse(report["failures"], report)
+        self.assertEqual(len(report["findings"]), 1, report)
+        finding = report["findings"][0]
+        self.assertEqual(finding["candidate"]["base_quote"]["text"], "return r;")
+        self.assertEqual(finding["translation"]["witness"], {"n": 2})
+        self.assertIn("return r + 1;", finding["translation"]["model"])
+        self.assertEqual(report["properties"][0]["purpose"], "preservation")
+        validate_finding(finding, bundle)
 
     def test_positive_proof_repair_preserves_frozen_model_and_replays_evidence(self):
         bundle, claim, translation = fixture(invariant=False)

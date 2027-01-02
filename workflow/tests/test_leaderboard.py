@@ -92,6 +92,81 @@ class LeaderboardTests(unittest.TestCase):
         self.assertEqual(data["leaderboard"][0]["labels"],
                          {"verified": 100, "refuted": 80, "abstain": 26, "infrastructure_failure": 0})
 
+    def test_roofline_data_stays_separate_and_links_original_run_and_statistics(self):
+        baseline = self.record(model="claude-opus-5.5")
+        roofline = self.record(124, "claude-opus-5.5", correct=95)
+        roofline[0]["run"].update(
+            backend="lean", evidence_protocol=benchmark.LEAN_EVIDENCE_PROTOCOL, profile="roofline",
+            limits=dict(leaderboard.ROOFLINE_REVIEW_BUDGETS),
+            inference=dict(leaderboard.ROOFLINE_INFERENCE))
+        records = [baseline, roofline]
+        data = self.data(records)
+        self.assertEqual([row["run"]["run_id"] for row in data["leaderboard"]], ["123"])
+        self.assertEqual([row["run"]["run_id"] for row in data["roofline_leaderboard"]], ["124"])
+        self.assertEqual(data["extended_leaderboard"], [])
+        html = leaderboard.render_site(data)
+        self.assertIn('id="roofline-lean"', html)
+        self.assertIn("64,000 output tokens", html)
+        self.assertIn(roofline[1], html)
+        self.assertIn(f"https://github.com/{REPO}/actions/runs/124", html)
+        with patch.object(benchmark, "archived_statistics", return_value=([], {}, records, set(), [])):
+            leaderboard.build_site(None, REPO, self.dataset, self.directory / "with-roofline")
+        with patch.object(benchmark, "archived_statistics", return_value=([], {}, [baseline], set(), [])):
+            leaderboard.build_site(None, REPO, self.dataset, self.directory / "baseline")
+        self.assertEqual((self.directory / "with-roofline/benchmark.svg").read_bytes(),
+                         (self.directory / "baseline/benchmark.svg").read_bytes())
+
+    def test_supplementary_table_combines_profiles_without_changing_official_ranking_or_data(self):
+        baseline = self.record()
+        opus = self.record(124, "claude-opus-5.5", day=14, correct=90)
+        gpt = self.record(125, day=15, correct=90)
+        for summary, _ in (opus, gpt):
+            summary["run"].update(backend="lean", evidence_protocol=benchmark.LEAN_EVIDENCE_PROTOCOL,
+                                  limits=dict(leaderboard.EXTENDED_REVIEW_BUDGETS))
+        roofline = self.record(126, "claude-opus-5.5", day=16, correct=95)
+        roofline[0]["run"].update(
+            backend="lean", evidence_protocol=benchmark.LEAN_EVIDENCE_PROTOCOL, profile="roofline",
+            limits=dict(leaderboard.ROOFLINE_REVIEW_BUDGETS),
+            inference=dict(leaderboard.ROOFLINE_INFERENCE))
+        data = self.data([baseline, opus, gpt, roofline])
+        original = copy.deepcopy(data)
+        html = leaderboard.render_site(data)
+        supplementary = html.split('<section id="extended-lean"', 1)[1].split("</section>", 1)[0]
+        self.assertEqual(supplementary.count("<table>"), 1)
+        self.assertEqual(supplementary.count("<h2>"), 1)
+        self.assertIn('<th scope="col">Budget profile</th>', supplementary)
+        self.assertEqual(supplementary.count("<td>Extended</td>"), 2)
+        self.assertEqual(supplementary.count("<td>Roofline</td>"), 1)
+        self.assertIn("not budget-matched", supplementary)
+        positions = [supplementary.index(url) for _, url in (roofline, gpt, opus)]
+        self.assertEqual(positions, sorted(positions))
+        for run_id in (124, 125, 126):
+            self.assertIn(f"https://github.com/{REPO}/actions/runs/{run_id}", supplementary)
+        self.assertEqual(data, original)
+        self.assertEqual(data["leaderboard"], self.data([baseline])["leaderboard"])
+        baseline_html = leaderboard.render_site(self.data([baseline]))
+        self.assertNotIn('id="extended-lean"', baseline_html)
+        self.assertNotIn('id="roofline-lean"', baseline_html)
+
+    def test_roofline_rejects_partial_or_mismatched_budget_and_inference_records(self):
+        original, url = self.record(model="claude-opus-5.5")
+        original["run"].update(
+            backend="lean", evidence_protocol=benchmark.LEAN_EVIDENCE_PROTOCOL, profile="roofline",
+            limits=dict(leaderboard.ROOFLINE_REVIEW_BUDGETS),
+            inference=dict(leaderboard.ROOFLINE_INFERENCE))
+        for mutate in (
+            lambda s: s.update(completed=False, errors=["Interrupted"]),
+            lambda s: s["run"]["limits"].update(proof_rounds=29),
+            lambda s: s["run"]["limits"].update(minimize_assumptions=True),
+            lambda s: s["run"]["inference"].update(requested_max_output_tokens=128000),
+            lambda s: s["run"]["inference"].update(reasoning_effort="max"),
+            lambda s: s["run"].pop("inference"),
+        ):
+            with self.subTest(mutation=mutate):
+                summary = copy.deepcopy(original)
+                mutate(summary)
+                self.assertEqual(self.data([(summary, url)])["roofline_leaderboard"], [])
+
     def test_settled_infrastructure_failures_are_visible_and_keep_the_full_denominator(self):
         summary, url = self.record()
         for cells in summary["matrix"].values():
@@ -350,10 +425,38 @@ class LeaderboardTests(unittest.TestCase):
             before = {path.name: path.read_bytes() for path in output.iterdir()}
             self.assertEqual(benchmark.main(args), 0)
         self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, before)
-        self.assertEqual(set(before), {"index.html", "leaderboard.json", "benchmark.svg", ".nojekyll"})
+        self.assertEqual(set(before), {"index.html", "leaderboard.json", "benchmark.svg",
+                                       "dashboard.html", ".nojekyll"})
         data = json.loads(before["leaderboard.json"])
         self.assertEqual(len(data["leaderboard"]), 3)
         self.assertEqual((api.discussions, api.comments, api.mutations), original)
+
+    def test_readme_dashboard_link_follows_new_thread_without_rewriting_archives(self):
+        record = self.record()
+        old = {"body": f"<!-- nfv-benchmark-dashboard:{REPO} -->",
+               "url": f"https://github.com/{REPO}/discussions/76",
+               "author": {"login": "github-actions[bot]", "__typename": "Bot"}}
+        new = {**old, "body": f"<!-- nfv-benchmark-dashboard:{REPO}:compact -->",
+               "url": f"https://github.com/{REPO}/discussions/157"}
+        output = self.directory / "site"
+        for discussions, expected in (([], f"https://github.com/{REPO}/discussions"),
+                                      ([old], old["url"]), ([old, new], new["url"])):
+            with self.subTest(expected=expected), patch.object(
+                    benchmark, "archived_statistics", return_value=(discussions, {}, [record], set(), [])):
+                original = copy.deepcopy(discussions)
+                leaderboard.build_site(None, REPO, self.dataset, output)
+                redirect = (output / "dashboard.html").read_text()
+                self.assertIn(f'content="0;url={expected}"', redirect)
+                self.assertIn(f'href="{expected}"', redirect)
+                self.assertEqual(discussions, original)
+        previous = (output / "dashboard.html").read_bytes()
+        for url in ('https://evil.example/" onload="alert(1)', f"https://github.com/{REPO}/issues/157"):
+            new["url"] = url
+            with self.subTest(url=url), patch.object(
+                    benchmark, "archived_statistics", return_value=([old, new], {}, [record], set(), [])):
+                with self.assertRaisesRegex(Abstain, "Invalid benchmark dashboard URL"):
+                    leaderboard.build_site(None, REPO, self.dataset, output)
+                self.assertEqual((output / "dashboard.html").read_bytes(), previous)
 
     def test_invalid_or_empty_archives_do_not_replace_existing_site(self):
         output = self.directory / "site"
@@ -399,7 +502,7 @@ class LeaderboardTests(unittest.TestCase):
                     self.assertEqual('<tr data-backend="lean">' in html, merged)
                     self.assertIn('<tr data-backend="dafny">', html)
                     card = (output / "benchmark.svg").read_text(encoding="utf-8")
-                    self.assertIn(f"| {'lean' if merged else 'dafny'} |", card)
+                    self.assertIn("| dafny | gpt-5.6-sol |", card)
                     self.assertEqual(records, original)
 
     def test_invalid_or_inaccessible_hold_status_never_replaces_existing_site(self):

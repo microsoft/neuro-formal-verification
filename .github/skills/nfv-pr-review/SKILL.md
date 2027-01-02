@@ -16,6 +16,14 @@ the same frozen whole model. It then posts one PR comment: either
 conditional model refutations, or the formalized intents and why none was
 refuted. Findings are **conditional MODEL refutations, never confirmed bugs**.
 
+Property extraction defaults to `NFV_REVIEW_MODE=auto`: corrective intent selects
+patch review, while `patch` and `general` force or disable it. Patch reviews gather
+bug-fix obligations from intent and preservation obligations from immutable
+pre-patch source, then check both on the patched code with unchanged Dafny/Lean
+gates. Missing base context or ungrounded categories are explicit coverage gaps
+in `extraction.json`, not verified behavior. See
+[patch-aware extraction](../../../workflow/README.md#patch-aware-property-extraction).
+
 The source is `.github/workflows/nfv-pr-review.md` in
 `microsoft/neuro-formal-verification`. The gh-aw package is `workflow/aw.yml`.
 User docs are in `workflow/README.md`.

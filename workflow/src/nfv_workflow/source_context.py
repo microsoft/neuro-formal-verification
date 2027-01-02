@@ -409,6 +409,56 @@ def declarations(record, language):
             yield assignment[1], clean.count("\n", 0, match.start()) + 1 + offset, clean.count("\n", 0, end) + 1 + offset
 
 
+def pre_patch_context(bundle, function):
+    """Pair a changed head function with bounded base source used only as specification evidence."""
+    record = bundle.get("base_sources", {}).get(function["path"])
+    if record is None:
+        return {"available": False, "diagnostic": "No captured pre-patch implementation",
+                "context_omissions": bundle.get("base_context_omissions", [])}
+    try:
+        definitions = functions(record, function["language"])
+        matches = [fn for fn in definitions if fn.name == function["name"]]
+        touched = [fn for fn in matches if any(fn.first <= n <= fn.last
+                                              for n in record["changed_lines"])]
+        if len(touched) == 1:
+            matches = touched
+        if len(matches) != 1:
+            raise Abstain("Pre-patch function correspondence is missing or ambiguous")
+        target = matches[0]
+        base_bundle = {"sources": {record["path"]: record},
+                       "context_omissions": [
+                           "Only captured pre-patch same-file context is available; "
+                           "do not substitute head helpers for historical definitions."]}
+        context = scoped_context(base_bundle, {"path": record["path"], "lines": [target.declaration],
+                                               "language": function["language"]})
+    except (Abstain, ResourcesExhausted) as exc:
+        return {"available": False, "diagnostic": str(exc)}
+    return {"available": True, "source_sha": bundle["identity"]["base_sha"],
+            "blob_sha": record["blob_sha"], "path": record["path"],
+            "pairing": "same captured function name; removed-line anchors disambiguate overloads",
+            "context": context}
+
+
+def base_quote(bundle, claim):
+    function = next((fn for fn in function_catalog(bundle)["functions"]
+                     if fn["id"] == claim.get("function_id")), None)
+    if function is None or claim.get("purpose") != "preservation":
+        raise Abstain("Pre-patch evidence requires a preservation property bound to a head function")
+    before = pre_patch_context(bundle, function)
+    if not before["available"]:
+        raise Abstain("Pre-patch evidence unavailable: " + before["diagnostic"])
+    path = before["path"]
+    scope = before["context"]["source_scope"]
+    if claim.get("signal_id") != f"base:{path}":
+        raise Abstain("Preservation property must identify its captured pre-patch source")
+    quote = claim.get("quote")
+    if not isinstance(quote, str) or not quote.strip():
+        raise Abstain("Preservation property requires an exact pre-patch quote")
+    record = bundle["base_sources"][function["path"]]
+    bound = source_quote({"sources": {path: record}}, path, quote, (scope["first"], scope["last"]))
+    return {**bound, "blob_sha": before["blob_sha"], "source_sha": before["source_sha"]}
+
+
 def scoped_context(bundle, claim):
     path = claim["path"]
     record = bundle["sources"][path]

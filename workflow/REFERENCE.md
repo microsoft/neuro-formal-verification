@@ -15,6 +15,7 @@ checks and the [reviewer guide](README.md) for results and limitations.
 | `NFV_RELEASE_SHA` | Full trusted 40-character NFV commit matching both installed package pins; unset until first-install post-merge activation |
 | `NFV_MODEL` | Approved Copilot model ID; new-install default `gpt-5.6-sol` |
 | `NFV_BACKEND` | `dafny` (default) or `lean`; selected verifier is installed automatically |
+| `NFV_REVIEW_MODE` | `auto` (default), `patch` or `general`; controls property extraction, not proof acceptance |
 | `NFV_REVIEW_BUDGETS` | Optional central JSON object of budget fields, shared by every reviewer backend and the nightly runner; overrides corresponding individual variables |
 | `NFV_SYNTAX_ROUNDS` | 6 repairs, maximum 20 |
 | `NFV_PROOF_ROUNDS_VERIF` | 5 positive-proof repairs (Dafny annotations or Lean tactics), range 0..30 |
@@ -76,6 +77,24 @@ Use either backend value with `--body`. Changes affect future admitted reviews;
 they do not restart an existing PR's automatic attempt. Both use the same
 model and billing configuration. Unknown backend values fail before inference.
 Neither backend silently falls back to the other.
+
+`auto` classifies corrective intent using exact captured signal quotations.
+`patch` requests bug-fix properties and preservation properties gathered from
+pre-patch source; both are checked on the patched implementation. `general`
+disables this specialization. Set the repository variable for future AW reviews:
+
+```text
+gh variable set NFV_REVIEW_MODE --repo OWNER/repo --body patch
+gh variable get NFV_REVIEW_MODE --repo OWNER/repo
+```
+
+For `nfv-workflow extract` and `nfv-workflow local start`, `--review-mode`
+overrides the environment variable. Local runs freeze this choice in `run.json`;
+existing saved runs without it keep general extraction. Unknown values fail
+before extraction inference. Benchmarks do not use extraction or this variable;
+an explicit benchmark `--review-mode` is rejected. See
+[patch-aware extraction](README.md#patch-aware-property-extraction) for grounding
+and coverage limits.
 
 Set the runtime release only through [activation or upgrade](ONBOARDING.md).
 `gh aw update` and `gh aw upgrade` do not update `NFV_RELEASE_SHA`.

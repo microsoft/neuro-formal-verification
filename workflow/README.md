@@ -30,8 +30,57 @@ not require AW, Actions workflows or an NFV installation in the target
 repository. It does not run the nightly benchmark unless `--benchmark` is
 explicitly selected.
 
+Report-only source presentation allows one tool-free correction of rejected
+JSON or source mappings within the original timeout. Proof evidence and
+validation gates stay unchanged; invalid corrections still block findings
+publication and produce an incomplete-review diagnostic.
+
+Failures are contained at function, property and whole-review boundaries.
+Extraction failures retain a per-function coverage gap and do not prevent
+inspection of the remaining selected functions. Resource limits do not truncate
+the selected function, weaken proof gates or invent properties. Terminal setup,
+input, inference, analysis or report-rendering errors produce a bounded
+incomplete-review comment with the stage, error and retained evidence.
+These notifications are not accepted findings or successful reviews.
+An uncertain comment submission is never retried; the driver emits the separate
+`report_incomplete` signal instead. Handled errors exit cleanly only after
+terminal submission, while evidence retains the infrastructure-failure status.
+If both reporting paths are unavailable, the process still fails explicitly.
+User cancellation and host termination cannot promise a final notification.
+
 For the shared engine and preparation/output paths, see the
 [workflow diagram](MAINTAINER.md#connected-nfv-workflows).
+
+### Patch-aware property extraction
+
+The default `auto` review mode uses captured PR intent to recognize bug fixes.
+For a patch, NFV seeks two kinds of whole properties and checks **both against
+the patched code**, using the same Dafny or Lean pipeline:
+
+- **Bug fix:** the intended correction holds on the bug-triggering inputs.
+- **Preservation:** existing functionality inferred from the **pre-patch code**
+  still holds, excluding behavior that the fix intentionally corrects.
+
+Pre-patch source is captured as immutable base blobs and used as specification
+evidence, not as the implementation under verification. Preservation properties
+carry base-snapshot quotations; they are hypotheses about intended functionality,
+not a blanket assertion that every old behavior was correct or a proof of full
+base/head equivalence. Both kinds retain NFV's model-conditional interpretation.
+
+Use repository variable `NFV_REVIEW_MODE=patch` to force patch extraction or
+`general` to retain ordinary property selection. Local reviews and the `extract`
+command accept `--review-mode auto|patch|general`, overriding that environment
+variable. An explicit patch-review request in captured intent can also inform
+automatic classification; it cannot change proof gates or trusted configuration.
+
+Patch selection inspects at most five changed functions, sharing the existing
+ten-property budget to leave room for both kinds. Missing or ambiguous pre-patch
+context, or an ungrounded obligation, produces an explicit extraction coverage
+gap rather than an invented contract. `extraction.json` records classification
+evidence, selected/omitted functions and per-function gaps; property evidence and
+the report label bug-fix versus preservation obligations. Extraction coverage
+does not establish that every regression or intended correction was checked.
+Benchmarks use their supplied properties and do not classify patches.
 
 ## Hosted opt-in review
 
@@ -114,6 +163,12 @@ Admission records attempts, including failures. Pushes and repeated
 ready transitions neither cancel nor repeat it. The saved snapshot is reviewed
 even after merge. Retries require an explicit rerun. Both sessions require
 `NFV_RELEASE_SHA`.
+
+Completed reports can still post after the PR closes or merges. If gh-aw
+definitively skips the original comment on closure, a trusted, report-only job
+publishes that exact saved report after successful threat detection. It checks
+the event snapshot, skipped submission and existing bot comments; it never
+reruns analysis, edits report text or retries an uncertain comment write.
 
 **Installation:** [Onboarding](ONBOARDING.md).
 Installation and upgrades default to the latest published stable NFV release,
@@ -422,13 +477,15 @@ The shared defaults remain 240 seconds per model call, 60 seconds per verifier
 call and 1,800 seconds per property. Empty responses are terminal infrastructure
 failures, not formal outcomes or unfinished work. They are not retried as
 transient errors; remaining properties or benchmark entries still run.
-Infrastructure failures retain evidence and make the workflow unsuccessful.
+Infrastructure failures retain evidence and mark the NFV review unsuccessful,
+even when its diagnostic notification is delivered successfully.
 Dafny witness responses are checked before constructing proof inputs. Missing or
 malformed concrete values consume a witness slot without a proof attempt;
 their diagnostics and the preceding verification result remain in the evidence.
 Exhausting that search is not a proof of correctness. Unexpected NFV implementation
 exceptions retain their type and traceback as global infrastructure failures,
-not ordinary property outcomes, and prevent successful report publication.
+not ordinary property outcomes, and prevent accepted-findings publication;
+the reviewer still submits an incomplete-review notification.
 One `NFV_REVIEW_BUDGETS` repository JSON variable can set the same repair, witness
 and timeout limits for both backends and the benchmark; each run freezes its
 resolved configuration. Lean uses tactic-only proof repairs, with the separate
@@ -518,6 +575,10 @@ in the Actions artifact or local evidence directory when details are compacted.
 | Evidence links | Captured source and the run's full formal models and diagnostics |
 
 ## Annotated report examples
+
+PR comments keep the headline and a table with a short description and outcome
+for every property visible. The full report, including nested source and proof details,
+is collapsed below those summaries. Local reports and discussions stay expanded.
 
 The comment header summarizes the whole review; P4 and P1 illustrate selected
 properties. Numbered callouts explain each part; `...` marks shortened content.

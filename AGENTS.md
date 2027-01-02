@@ -64,6 +64,11 @@ with `gpt-5.6-sol` and 206 entries each.
 - Bind new proposals to trusted, snapshot-bound function IDs; derive changed
   anchors in code. Source-inferred quotes may come from anywhere in the selected
   captured function. Preserve immutable cross-file source-context capture.
+  Patch extraction derives preservation properties from captured pre-patch base
+  source, never substitutes head code for missing base evidence, and checks both
+  preservation and bug-fix properties on the patched head. Base quotes are
+  specification provenance, not assumptions or a base/head equivalence proof.
+  Record ungrounded categories and ambiguous function pairings as coverage gaps.
   Retain draft formalizations and diagnostics, then freeze the first fully
   validated, type-checked model before proof or refutation. Keep each conjectured
   property whole; never decompose it into atomic propositions or child checks.
@@ -192,6 +197,17 @@ with `gpt-5.6-sol` and 206 entries each.
   [release selection](workflow/ONBOARDING.md#select-a-release); resolve the exact
   tag once to a full commit SHA, show version/SHA and pass that SHA explicitly
   to older installers. Never silently substitute a development/default-branch tip.
+- After every published stable NFV release, create a separate `dev`-targeted
+  self-review pin-advancement PR (or update an existing matching PR), following
+  [the maintainer handoff](workflow/MAINTAINER.md#advance-self-review-after-each-stable-release).
+  Check releases, the live `NFV_RELEASE_SHA` and open PRs first; record the
+  resolved stable tag/SHA and exact post-merge set/read-back commands for
+  `microsoft/neuro-formal-verification`. Keep feature work and client upgrades
+  independent. Merging documentation does not update repository variables;
+  preparation does not authorize live changes, activation or inference.
+  Preserve model/backend/billing settings and budgets. If no qualifying stable
+  release exists, report that prerequisite; never pin a branch tip or publish
+  a release merely to unblock the PR.
 - Client bootstrap: never run NFV against its own initial installation PR or
   require an NFV check for it. Keep that PR draft until both source/compiled
   inference gates are verified and `NFV_RELEASE_SHA` is confirmed unset; leave
@@ -238,8 +254,20 @@ with `gpt-5.6-sol` and 206 entries each.
   (also when nothing is refuted, listing the
   formalized properties and their four outcomes). `hide-older-comments`
   collapses earlier reports.
-  Input/access/tool failures fail the driver, never an empty proposal
-  array masquerading as a successful review. Incremental reports have
+  If gh-aw definitively skips this submission after PR closure, the trusted
+  `nfv_publish_closed` job can post the exact saved report after successful threat
+  detection. Require matching event identity, complete analysis, identical
+  submitted/report text and a matching unstaged skipped output ID. Deduplicate
+  trusted snapshot comments; never rerun inference or retry an uncertain write.
+  Per-function extraction failures are explicit coverage gaps; continue the
+  remaining selected functions without inventing properties. Unexpected errors
+  retain their type and traceback. Terminal failures submit a bounded diagnostic
+  comment, not accepted findings; if comment submission is uncertain, never
+  retry it, and emit `report_incomplete` instead. A handled failure exits cleanly
+  only after terminal submission, retaining `infrastructure_failure` and actual
+  analysis-completion status in evidence. No empty proposal array may masquerade
+  as a successful review. Cancellation is not swallowed; loss of both reporting
+  paths remains an explicit process failure. Incremental reports have
   `completed: false` until analysis finishes and cannot be published. Retain
   completed or interrupted evidence in the separate `nfv-evidence` artifact.
 - Configuration: repository variables `NFV_RELEASE_SHA` (40-hex commit of this

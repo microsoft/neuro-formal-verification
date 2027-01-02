@@ -31,7 +31,13 @@ They are not additional entry computations. Every other call is environment. The
 For source-inferred claims, claim.source_quote binds the quote to its captured
 path, exact line range and text. claim.lines are separate changed anchors and
 need not contain that quote. Never move the quote to a changed line or treat a
-changed anchor as the quote's location. The
+changed anchor as the quote's location.
+For preservation claims, claim.base_quote is pre-patch specification evidence
+bound to the base snapshot. It is NOT the implementation under verification:
+translate only the patched head source in source_scope, and check the whole
+preservation property against that implementation. Do not assume it holds or
+translate the base code instead. Bug-fix and preservation purposes do not relax
+any domain, model-validation or proof requirement. The
 environment-only excerpts provide bounded declarations and comments, never a
 request to reconstruct an omitted implementation. Use their weakest justified
 contracts and explicit abstract inputs for undocumented results. Disclose
